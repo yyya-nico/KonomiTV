@@ -6,16 +6,6 @@ import type { ILiveChannel, ILiveChannelsList } from '@/services/Channels';
 
 import Utils, { PlayerUtils } from '@/utils';
 
-const LIVE_STREAMING_QUALITIES = ['1080p-60fps', '1080p', '810p', '720p', '540p', '480p', '360p', '240p'] as const;
-const LIVE_STREAMING_QUALITY_STORAGE_KEY = 'wholech.live_streaming_quality';
-
-const getSelectedLiveStreamingQuality = (): typeof LIVE_STREAMING_QUALITIES[number] => {
-    const storedQuality = localStorage.getItem(LIVE_STREAMING_QUALITY_STORAGE_KEY);
-    if (storedQuality && LIVE_STREAMING_QUALITIES.includes(storedQuality as typeof LIVE_STREAMING_QUALITIES[number])) {
-        return storedQuality as typeof LIVE_STREAMING_QUALITIES[number];
-    }
-    return '360p';
-};
 
 // 組み込みプレイヤーと同様の仕組みとして、再生開始前に確保する再生バッファ (秒単位)
 // ネットワーク種別に応じて、通常で 1.5 秒、安定重視で 4 秒程度の遅延を許容する
@@ -38,22 +28,26 @@ class UIController {
     tileSplitBtn: HTMLButtonElement;
     keepDisplaySw: HTMLInputElement;
     fullscreenBtn: HTMLButtonElement;
+    highQualitySw: HTMLInputElement;
     hideTimer: ReturnType<typeof setTimeout> | null;
     delayHideTimer: ReturnType<typeof setTimeout> | null;
     onTuning: (ch: number | 'up' | 'down') => void;
     onTileSplitClick: () => void;
+    onHighQualityToggle: () => void;
 
-    constructor(wrap: HTMLElement, chList: HTMLElement, control: HTMLElement,  tileSplitBtn: HTMLButtonElement, keepDisplaySw: HTMLInputElement, fullscreenBtn: HTMLButtonElement) {
+    constructor(wrap: HTMLElement, chList: HTMLElement, control: HTMLElement,  tileSplitBtn: HTMLButtonElement, keepDisplaySw: HTMLInputElement, fullscreenBtn: HTMLButtonElement, highQualitySw: HTMLInputElement) {
         this.wrap = wrap;
         this.chList = chList;
         this.control = control;
         this.tileSplitBtn = tileSplitBtn;
         this.keepDisplaySw = keepDisplaySw;
         this.fullscreenBtn = fullscreenBtn;
+        this.highQualitySw = highQualitySw;
         this.hideTimer = null;
         this.delayHideTimer = null;
         this.onTuning = () => {};
         this.onTileSplitClick = () => {};
+        this.onHighQualityToggle = () => {};
     }
 
     init(): void {
@@ -71,6 +65,7 @@ class UIController {
         window.addEventListener('keydown', (e: KeyboardEvent) => this.handleKeydown(e, showAndHide));
 
         this.tileSplitBtn.addEventListener('click', () => this.onTileSplitClick());
+        this.highQualitySw.addEventListener('change', () => this.onHighQualityToggle());
 
         window.addEventListener('scroll', () => this.handleScroll());
     }
@@ -89,6 +84,11 @@ class UIController {
             case 'f':
                 this.fullscreenBtn.click();
                 this.fullscreenBtn.focus();
+                break;
+            case 'H':
+            case 'h':
+                this.highQualitySw.click();
+                this.highQualitySw.focus();
                 break;
             case 'V':
             case 'v':
@@ -241,6 +241,10 @@ class UIController {
     setOnTileSplitClick(callback: () => void): void {
         this.onTileSplitClick = callback;
     }
+
+    setOnHighQualityToggle(callback: () => void): void {
+        this.onHighQualityToggle = callback;
+    }
 }
 
 // チャンネル管理クラス
@@ -277,10 +281,15 @@ class ChannelManager {
 class Tuner {
     chList: HTMLElement;
     chFrames: ChannelFrame[];
+    highQualitySw: HTMLInputElement;
+    onTuned: () => void;
 
-    constructor(chList: HTMLElement, chFrames: ChannelFrame[]) {
+    constructor(chList: HTMLElement, chFrames: ChannelFrame[], highQualitySw: HTMLInputElement) {
         this.chList = chList;
         this.chFrames = chFrames;
+        this.highQualitySw = highQualitySw;
+        this.onTuned = () => {};
+        this.highQualitySw.disabled = true;
     }
 
     tune(ch: number | 'up' | 'down' | 'all' | ChannelFrame): void {
@@ -333,6 +342,12 @@ class Tuner {
             frame.elem.classList.toggle('listening', frame.isListening);
         });
         this.chList.classList.toggle('chosen', isSingleListen);
+        this.highQualitySw.disabled = !isSingleListen;
+        this.onTuned();
+    }
+
+    setOnTuned(callback: () => void): void {
+        this.onTuned = callback;
     }
 }
 
@@ -349,6 +364,7 @@ class ChannelFrame {
     endTime: HTMLElement;
     isListening: boolean;
     player: mpegts.Player | null;
+    currentVideoQuality: '360p' | '810p';
     playbackStartupStarted: boolean;
 
     constructor(ch: ILiveChannel, tuner: Tuner) {
@@ -363,6 +379,7 @@ class ChannelFrame {
         this.endTime = null as any;
         this.isListening = false;
         this.player = null;
+        this.currentVideoQuality = '360p';
         // 同じ Player で canplay が複数回発火しても、再生開始待機処理を重複実行しないためのフラグ
         this.playbackStartupStarted = false;
         this.createElement();
@@ -452,8 +469,7 @@ class ChannelFrame {
     }
 
     loadImage(): void {
-        const quality = getSelectedLiveStreamingQuality();
-        const streamPath = `${Utils.api_base_url}/streams/live/${this.ch.display_channel_id}/${quality}/i-mjpeg`;
+        const streamPath = `${Utils.api_base_url}/streams/live/${this.ch.display_channel_id}/360p/i-mjpeg`;
         if (this.img.getAttribute('src') === streamPath) {
             return;
         }
@@ -464,19 +480,21 @@ class ChannelFrame {
         this.img.src = '';
     }
 
-    loadVideo(): void {
+    loadVideo(quality: '360p' | '810p' = '360p'): void {
         if (mpegts.getFeatureList().mseLivePlayback) {
+            if (this.player !== null && this.currentVideoQuality === quality) return;
             // MJPEG のロード完了を待たずに同じチャンネルへ戻ると、以前の Player がまだ残っていることがある
             // 同じ HTMLVideoElement に複数の Player を紐付けると MSE の状態が競合するため、必ず以前の Player を破棄する
             this.unloadVideo();
 
-            const streamPath = `${Utils.api_base_url}/streams/live/${this.ch.display_channel_id}/${getSelectedLiveStreamingQuality()}/mpegts`;
+            const streamPath = `${Utils.api_base_url}/streams/live/${this.ch.display_channel_id}/${quality}/mpegts`;
             const player = mpegts.createPlayer({
                 type: 'mse',
                 isLive: true,
                 url: streamPath,
             });
             this.player = player;
+            this.currentVideoQuality = quality;
             player.attachMediaElement(this.video);
             player.load();
         }
@@ -577,7 +595,7 @@ class App {
     tileSplitBtn: HTMLButtonElement;
     keepDisplaySw: HTMLInputElement;
     fullscreenBtn: HTMLButtonElement;
-    qualitySelect: HTMLSelectElement;
+    highQualitySw: HTMLInputElement;
     uiController: UIController;
     channelManager: ChannelManager;
     chFrames: ChannelFrame[];
@@ -592,32 +610,31 @@ class App {
         this.tileSplitBtn = document.getElementById('tile-split-view') as HTMLButtonElement;
         this.keepDisplaySw = document.getElementById('keepshowsw') as HTMLInputElement;
         this.fullscreenBtn = document.getElementById('fsbutton') as HTMLButtonElement;
-        this.qualitySelect = document.getElementById('quality-select') as HTMLSelectElement;
+        this.highQualitySw = document.getElementById('high-quality-sw') as HTMLInputElement;
 
-        this.uiController = new UIController(this.wrap, this.chList, this.control, this.tileSplitBtn, this.keepDisplaySw, this.fullscreenBtn);
+        this.uiController = new UIController(this.wrap, this.chList, this.control, this.tileSplitBtn, this.keepDisplaySw, this.fullscreenBtn, this.highQualitySw);
         this.channelManager = new ChannelManager();
         this.chFrames = [];
-        this.tuner = new Tuner(this.chList, this.chFrames);
+        this.tuner = new Tuner(this.chList, this.chFrames, this.highQualitySw);
         this.fullscreenController = new FullscreenController(this.fullscreenBtn);
+    }
+
+    applyHighQualityMode(): void {
+        const listeningFrame = this.chFrames.find((frame) => frame.isListening === true);
+        if (listeningFrame === undefined) return;
+        const quality = this.highQualitySw.checked ? '810p' : '360p';
+        listeningFrame.loadVideo(quality);
     }
 
     async init(): Promise<void> {
         await this.channelManager.updateChannels();
         this.createChannelFrames();
-        this.qualitySelect.value = getSelectedLiveStreamingQuality();
-        this.qualitySelect.addEventListener('change', () => {
-            const quality = this.qualitySelect.value as typeof LIVE_STREAMING_QUALITIES[number];
-            localStorage.setItem(LIVE_STREAMING_QUALITY_STORAGE_KEY, quality);
-            this.chFrames.forEach((frame) => {
-                frame.loadImage();
-                if (frame.isListening === true) {
-                    frame.unloadVideo();
-                    frame.loadVideo();
-                }
-            });
+        this.tuner.setOnTuned(() => {
+            this.highQualitySw.checked = false;
         });
         this.uiController.setOnTuning((ch) => this.tuner.tune(ch));
         this.uiController.setOnTileSplitClick(() => this.tuner.tune('all'));
+        this.uiController.setOnHighQualityToggle(() => this.applyHighQualityMode());
         this.uiController.init();
         this.startPeriodicUpdate();
     }

@@ -6,16 +6,6 @@ import type { ILiveChannel, ILiveChannelsList } from '@/services/Channels';
 
 import Utils from '@/utils';
 
-const LIVE_STREAMING_QUALITIES = ['1080p-60fps', '1080p', '810p', '720p', '540p', '480p', '360p', '240p'] as const;
-const LIVE_STREAMING_QUALITY_STORAGE_KEY = 'wholech.live_streaming_quality';
-
-const getSelectedLiveStreamingQuality = (): typeof LIVE_STREAMING_QUALITIES[number] => {
-    const storedQuality = localStorage.getItem(LIVE_STREAMING_QUALITY_STORAGE_KEY);
-    if (storedQuality && LIVE_STREAMING_QUALITIES.includes(storedQuality as typeof LIVE_STREAMING_QUALITIES[number])) {
-        return storedQuality as typeof LIVE_STREAMING_QUALITIES[number];
-    }
-    return '360p';
-};
 
 // 組み込みプレイヤーと同様に、再生開始前に確保する再生バッファ (秒単位)
 // Wholech は低遅延モードを利用しないため、通常モードと同じ 4 秒程度の遅延を許容する
@@ -37,22 +27,26 @@ class UIController {
     volumeBtn: HTMLButtonElement;
     keepDisplaySw: HTMLInputElement;
     fullscreenBtn: HTMLButtonElement;
+    highQualitySw: HTMLInputElement;
     hideTimer: ReturnType<typeof setTimeout> | null;
     delayHideTimer: ReturnType<typeof setTimeout> | null;
     onVolumeClick: () => void;
     onTuning: (ch: number | 'up' | 'down') => void;
+    onHighQualityToggle: () => void;
 
-    constructor(wrap: HTMLElement, chList: HTMLElement, control: HTMLElement, volumeBtn: HTMLButtonElement, keepDisplaySw: HTMLInputElement, fullscreenBtn: HTMLButtonElement) {
+    constructor(wrap: HTMLElement, chList: HTMLElement, control: HTMLElement, volumeBtn: HTMLButtonElement, keepDisplaySw: HTMLInputElement, fullscreenBtn: HTMLButtonElement, highQualitySw: HTMLInputElement) {
         this.wrap = wrap;
         this.chList = chList;
         this.control = control;
         this.volumeBtn = volumeBtn;
         this.keepDisplaySw = keepDisplaySw;
         this.fullscreenBtn = fullscreenBtn;
+        this.highQualitySw = highQualitySw;
         this.hideTimer = null;
         this.delayHideTimer = null;
         this.onVolumeClick = () => {};
         this.onTuning = () => {};
+        this.onHighQualityToggle = () => {};
     }
 
     init(): void {
@@ -73,6 +67,7 @@ class UIController {
         window.addEventListener('keydown', (e: KeyboardEvent) => this.handleKeydown(e, showAndHide));
 
         this.volumeBtn.addEventListener('click', () => this.onVolumeClick());
+        this.highQualitySw.addEventListener('change', () => this.onHighQualityToggle());
 
         window.addEventListener('scroll', () => this.handleScroll());
     }
@@ -96,6 +91,11 @@ class UIController {
             case 'f':
                 this.fullscreenBtn.click();
                 this.fullscreenBtn.focus();
+                break;
+            case 'H':
+            case 'h':
+                this.highQualitySw.click();
+                this.highQualitySw.focus();
                 break;
             case 'ArrowUp':
             case 'ArrowRight':
@@ -260,6 +260,10 @@ class UIController {
     setOnTuning(callback: (ch: number | 'up' | 'down') => void): void {
         this.onTuning = callback;
     }
+
+    setOnHighQualityToggle(callback: () => void): void {
+        this.onHighQualityToggle = callback;
+    }
 }
 
 // チャンネル管理クラス
@@ -297,11 +301,16 @@ class Tuner {
     chFrames: ChannelFrame[];
     chList: HTMLElement;
     volumeBtn: HTMLButtonElement;
+    highQualitySw: HTMLInputElement;
+    onTuned: () => void;
 
-    constructor(chFrames: ChannelFrame[], chList: HTMLElement, volumeBtn: HTMLButtonElement) {
+    constructor(chFrames: ChannelFrame[], chList: HTMLElement, volumeBtn: HTMLButtonElement, highQualitySw: HTMLInputElement) {
         this.chFrames = chFrames;
         this.chList = chList;
         this.volumeBtn = volumeBtn;
+        this.highQualitySw = highQualitySw;
+        this.onTuned = () => {};
+        this.highQualitySw.disabled = true;
     }
 
     tune(ch: number | 'up' | 'down' | 'all' | 'toggle-all' | ChannelFrame): void {
@@ -342,6 +351,9 @@ class Tuner {
     }
 
     applyMuteState(unmutePos: number | 'all' | null): void {
+        const previousUnmutedFrames = this.chFrames.filter(frame => frame.video.muted === false);
+        const previousSingleUnmutedFrame = previousUnmutedFrames.length === 1 ? previousUnmutedFrames[0] : null;
+
         const newStates = Array(this.chFrames.length).fill(true);
         const isSingleUnmute = typeof unmutePos === 'number';
         if (isSingleUnmute) {
@@ -351,8 +363,18 @@ class Tuner {
         }
         this.chFrames.forEach((frame, index) => {
             frame.video.muted = newStates[index];
+            frame.elem.classList.toggle('listening', newStates[index] === false);
         });
+
+        const nextSingleUnmutedFrame = typeof unmutePos === 'number' ? this.chFrames[unmutePos] : null;
+        if (previousSingleUnmutedFrame !== null &&
+            previousSingleUnmutedFrame !== nextSingleUnmutedFrame &&
+            previousSingleUnmutedFrame.currentQuality === '810p') {
+            previousSingleUnmutedFrame.reloadWithQuality('360p');
+        }
+
         this.chList.classList.toggle('chosen', isSingleUnmute);
+        this.highQualitySw.disabled = !isSingleUnmute;
         if (isSingleUnmute) {
             this.chFrames.filter(frame => frame.focusable).forEach(frame => {
                 frame.focusable = false;
@@ -361,6 +383,7 @@ class Tuner {
             this.chFrames[unmutePos].elem.focus();
         }
         this.updateVolumeButton();
+        this.onTuned();
     }
 
     updateVolumeButton(): void {
@@ -378,6 +401,10 @@ class Tuner {
             this.volumeBtn.title = '全ch聴く(V)';
         }
     }
+
+    setOnTuned(callback: () => void): void {
+        this.onTuned = callback;
+    }
 }
 
 // チャンネルフレームクラス
@@ -392,6 +419,7 @@ class ChannelFrame {
     startTime: HTMLElement;
     endTime: HTMLElement;
     player: any; // mpegts.Player
+    currentQuality: '360p' | '810p';
     playbackStartupGeneration: number;
 
     constructor(ch: ILiveChannel, tuner: Tuner) {
@@ -405,6 +433,7 @@ class ChannelFrame {
         this.startTime = null as any;
         this.endTime = null as any;
         this.player = null;
+        this.currentQuality = '360p';
         // initPlayer() / 再読み込みごとの世代を保持し、古いバッファ待機処理が映像を操作することを防ぐ
         this.playbackStartupGeneration = 0;
         this.createElement();
@@ -463,7 +492,7 @@ class ChannelFrame {
 
     initPlayer(): void {
         if (mpegts.getFeatureList().mseLivePlayback) {
-            const streamPath = `${Utils.api_base_url}/streams/live/${this.ch.display_channel_id}/${getSelectedLiveStreamingQuality()}/mpegts`;
+            const streamPath = `${Utils.api_base_url}/streams/live/${this.ch.display_channel_id}/360p/mpegts`;
             this.player = mpegts.createPlayer({
                 type: 'mse',
                 isLive: true,
@@ -506,9 +535,9 @@ class ChannelFrame {
         return Math.max(this.video.buffered.end(this.video.buffered.length - 1) - this.video.currentTime, 0);
     }
 
-    reloadWithQuality(quality: string): void {
+    reloadWithQuality(quality: '360p' | '810p'): void {
         if (mpegts.getFeatureList().mseLivePlayback !== true) return;
-        const nextQuality = LIVE_STREAMING_QUALITIES.includes(quality as typeof LIVE_STREAMING_QUALITIES[number]) ? quality : getSelectedLiveStreamingQuality();
+        if (quality === this.currentQuality) return;
         const currentPlayer = this.player;
         // 再読み込み時に古い Player の canplay 待機処理が新しい映像へ干渉しないよう、世代を進める
         this.playbackStartupGeneration++;
@@ -518,12 +547,13 @@ class ChannelFrame {
             currentPlayer.destroy();
             this.player = null;
         }
-        const streamPath = `${Utils.api_base_url}/streams/live/${this.ch.display_channel_id}/${nextQuality}/mpegts`;
+        const streamPath = `${Utils.api_base_url}/streams/live/${this.ch.display_channel_id}/${quality}/mpegts`;
         this.player = mpegts.createPlayer({
             type: 'mse',
             isLive: true,
             url: streamPath,
         });
+        this.currentQuality = quality;
         this.player.attachMediaElement(this.video);
         this.startPlaybackAfterBuffering();
         this.player.load();
@@ -621,7 +651,7 @@ class App {
     volumeBtn: HTMLButtonElement;
     keepDisplaySw: HTMLInputElement;
     fullscreenBtn: HTMLButtonElement;
-    qualitySelect: HTMLSelectElement;
+    highQualitySw: HTMLInputElement;
     uiController: UIController;
     channelManager: ChannelManager;
     chFrames: ChannelFrame[];
@@ -635,26 +665,32 @@ class App {
         this.volumeBtn = document.getElementById('volumebutton') as HTMLButtonElement;
         this.keepDisplaySw = document.getElementById('keepshowsw') as HTMLInputElement;
         this.fullscreenBtn = document.getElementById('fsbutton') as HTMLButtonElement;
-        this.qualitySelect = document.getElementById('quality-select') as HTMLSelectElement;
+        this.highQualitySw = document.getElementById('high-quality-sw') as HTMLInputElement;
 
-        this.uiController = new UIController(this.wrap, this.chList, this.control, this.volumeBtn, this.keepDisplaySw, this.fullscreenBtn);
+        this.uiController = new UIController(this.wrap, this.chList, this.control, this.volumeBtn, this.keepDisplaySw, this.fullscreenBtn, this.highQualitySw);
         this.channelManager = new ChannelManager();
         this.chFrames = [];
-        this.tuner = new Tuner(this.chFrames, this.chList, this.volumeBtn);
+        this.tuner = new Tuner(this.chFrames, this.chList, this.volumeBtn, this.highQualitySw);
         this.fullscreenController = new FullscreenController(this.fullscreenBtn);
+    }
+
+    applyHighQualityMode(): void {
+        const unmutedFrames = this.chFrames.filter(frame => frame.video.muted === false);
+        const singleUnmutedFrame = unmutedFrames.length === 1 ? unmutedFrames[0] : null;
+        if (singleUnmutedFrame === null) return;
+        const quality = this.highQualitySw.checked === true ? '810p' : '360p';
+        singleUnmutedFrame.reloadWithQuality(quality);
     }
 
     async init(): Promise<void> {
         await this.channelManager.updateChannels();
         this.createChannelFrames();
-        this.qualitySelect.value = getSelectedLiveStreamingQuality();
-        this.qualitySelect.addEventListener('change', () => {
-            const quality = this.qualitySelect.value as typeof LIVE_STREAMING_QUALITIES[number];
-            localStorage.setItem(LIVE_STREAMING_QUALITY_STORAGE_KEY, quality);
-            this.chFrames.forEach(frame => frame.reloadWithQuality(quality));
+        this.tuner.setOnTuned(() => {
+            this.highQualitySw.checked = false;
         });
         this.uiController.setOnVolumeClick(() => this.tuner.tune('toggle-all'));
         this.uiController.setOnTuning((ch) => this.tuner.tune(ch));
+        this.uiController.setOnHighQualityToggle(() => this.applyHighQualityMode());
         this.uiController.init();
         this.startPeriodicUpdate();
     }
