@@ -5,6 +5,7 @@ import mpegts from 'mpegts.js';
 import type { ILiveChannel, ILiveChannelsList } from '@/services/Channels';
 
 import Utils, { PlayerUtils } from '@/utils';
+import { MoveWholechFocus } from '@/utils/WholechFocus';
 
 
 // 組み込みプレイヤーと同様の仕組みとして、再生開始前に確保する再生バッファ (秒単位)
@@ -14,14 +15,6 @@ const LIVE_PLAYBACK_BUFFER_SECONDS_STABLE = 4.0;
 
 // UI制御クラス
 class UIController {
-    static readonly CHOSEN_TILE = [
-        [-1, -1, -1, 6],
-        [-1, -1, -1, 5],
-        [-1, -1, -1, 4],
-        [0, 1, 2, 3],
-        [7, 8, 9, 10]
-    ];
-
     wrap: HTMLElement;
     chList: HTMLElement;
     control: HTMLElement;
@@ -99,8 +92,12 @@ class UIController {
             case 'ArrowRight':
             case 'ArrowDown':
             case 'ArrowLeft':
-                this.onDirectionalKey(keyName);
-                break;
+                // IME の操作や修飾キー付きのブラウザー操作はそのまま通す
+                if (e.defaultPrevented || e.isComposing || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+                // 自動で隠れた操作ボタンを表示してから、現在の配置で移動先を探す
+                showAndHide();
+                MoveWholechFocus(e, keyName, this.chList);
+                return;
             case 'Enter':
             case ' ':
                 if (activeChFrame) {
@@ -141,80 +138,6 @@ class UIController {
             return html.scrollHeight - window.innerHeight - scrollTop;
         };
         this.control.classList.toggle('slide', getScrollBottom() <= 10);
-    }
-
-    onDirectionalKey(key: 'ArrowUp' | 'ArrowRight' | 'ArrowDown' | 'ArrowLeft'): void {
-        const chFrames = Array.from(this.chList.querySelectorAll('.chframe')) as HTMLElement[];
-        const current = document.activeElement as HTMLElement;
-        if (!current || !current.classList.contains('chframe')) {
-            const focusableFrame = chFrames.find(frame => frame.tabIndex === 0) as HTMLElement;
-            focusableFrame?.focus();
-            return;
-        }
-        const index = chFrames.indexOf(current);
-        let nextIndex = null as number | null;
-        const isChosen = this.chList.classList.contains('chosen');
-        if (isChosen) {
-            const listenFrameIndex = chFrames.findIndex(frame => frame.classList.contains('listening'));
-            if (listenFrameIndex === -1) return;
-            const tile = UIController.CHOSEN_TILE;
-            const cols = tile[0].length;
-            const tileRow = tile.find(r => r.includes(index));
-            if (!tileRow) return;
-            const realTileLength = chFrames.length <= 7 ? 4 : 4 + Math.ceil((chFrames.length - 7) / cols);
-            const pos = {
-                x: tileRow.findIndex(i => i === index),
-                y: tile.indexOf(tileRow)
-            };
-            const moveOnce = (pos: { x: number, y: number }) => {
-                switch (key) {
-                    case 'ArrowUp':
-                        pos.y--;
-                        break;
-                    case 'ArrowRight':
-                        pos.x++;
-                        break;
-                    case 'ArrowDown':
-                        pos.y++;
-                        break;
-                    case 'ArrowLeft':
-                        pos.x--;
-                        break;
-                }
-                pos.x = (pos.x + tileRow.length) % tileRow.length;
-                pos.y = (pos.y + realTileLength) % realTileLength;
-                return tile[pos.y][pos.x];
-            };
-            nextIndex = moveOnce(pos);
-            if (nextIndex === -1) { // 聴いているチャンネルの場所に移動しようとした場合
-                return; // 移動しない
-            }
-        } else {
-            const cols = 3;
-            const blankFrames = chFrames.length % cols === 0 ? 0 : cols - (chFrames.length % cols);
-            const totalFrames = chFrames.length + blankFrames;
-            switch (key) {
-                case 'ArrowUp':
-                    nextIndex = (index - cols + totalFrames) % totalFrames;
-                    break;
-                case 'ArrowRight':
-                    nextIndex = (index + 1) % chFrames.length;
-                    break;
-                case 'ArrowDown':
-                    nextIndex = (index + cols) % totalFrames;
-                    break;
-                case 'ArrowLeft':
-                    nextIndex = (index - 1 + chFrames.length) % chFrames.length;
-                    break;
-            }
-            while (nextIndex > chFrames.length - 1) {
-                const to = key === 'ArrowUp' ? -1 : 1;
-                nextIndex = (nextIndex + to * cols + totalFrames) % totalFrames;
-            }
-        }
-        chFrames[index].tabIndex = -1;
-        chFrames[nextIndex].tabIndex = 0;
-        chFrames[nextIndex].focus();
     }
 
     showAndHide(): void {

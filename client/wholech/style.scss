@@ -44,8 +44,9 @@ body {
     }
 
     &.hide-ui {
-        .chframe .control,
-        #control {
+        // キーボード操作中のボタンは、表示タイマーが切れてもフォーカスを保つ
+        .chframe .control:not(:focus-within),
+        #control:not(:focus-within) {
             visibility: hidden;
             opacity: 0;
         }
@@ -158,7 +159,7 @@ body {
         cursor: pointer;
 
         &:hover,
-        &:focus {
+        &:focus-within {
             .program {
                 height: calc(1.2em * 3);
             }
