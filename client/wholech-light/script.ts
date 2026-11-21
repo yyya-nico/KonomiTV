@@ -6,6 +6,7 @@ import type { ILiveChannel, ILiveChannelsList } from '@/services/Channels';
 
 import Utils, { PlayerUtils } from '@/utils';
 import { MoveWholechFocus } from '@/utils/WholechFocus';
+import { StartWholechPlayback, SwitchWholechStream } from '@/utils/WholechPlayback';
 
 
 // 組み込みプレイヤーと同様の仕組みとして、再生開始前に確保する再生バッファ (秒単位)
@@ -288,7 +289,8 @@ class ChannelFrame {
     isListening: boolean;
     player: mpegts.Player | null;
     currentVideoQuality: '360p' | '810p';
-    playbackStartupStarted: boolean;
+    playbackStartup: AbortController | null;
+    qualitySwitch: { quality: ChannelFrame['currentVideoQuality']; controller: AbortController } | null;
 
     constructor(ch: ILiveChannel, tuner: Tuner) {
         this.ch = ch;
@@ -303,8 +305,10 @@ class ChannelFrame {
         this.isListening = false;
         this.player = null;
         this.currentVideoQuality = '360p';
-        // 同じ Player で canplay が複数回発火しても、再生開始待機処理を重複実行しないためのフラグ
-        this.playbackStartupStarted = false;
+        // 動画を破棄したときに、再生バッファの待機を取り消す
+        this.playbackStartup = null;
+        // 画質切り替え中だけ、次の画質と準備を取り消すためのコントローラーを保持する
+        this.qualitySwitch = null;
         this.createElement();
         this.setupEventListeners();
         this.loadImage();
@@ -357,41 +361,11 @@ class ChannelFrame {
                 this.unloadVideo();
             }
         });
-        this.video.addEventListener('loadeddata', () => {
-            // 動画のロード完了前に画像表示へ戻った場合、古い loadeddata イベントで
-            // 新しく読み込み始めた MJPEG を解除しないよう、現在も動画表示中の場合だけ破棄する
-            if (this.isListening === true) {
-                this.unloadImage();
-            }
-        });
-        const startPlaybackAfterBuffering = async () => {
-            // 画像表示中・Player の破棄後・同じ Player で処理開始済みの場合は何もしない
-            if (this.isListening === false || this.player === null || this.playbackStartupStarted === true) return;
-            this.playbackStartupStarted = true;
-
-            // 待機開始時点の Player を保持し、待機中に Player が再作成されたことを単純な同一性比較で検出する
-            const player = this.player;
-            this.video.playbackRate = 0;
-
-            const networkCircuitType = PlayerUtils.getNetworkCircuitType();
-            let playbackBufferSeconds = networkCircuitType === 'Cellular' ? LIVE_PLAYBACK_BUFFER_SECONDS_STABLE : LIVE_PLAYBACK_BUFFER_SECONDS;
-            // Safari の MSE はバッファ量が揺らぎやすいため、組み込みプレイヤーと同じく 0.3 秒余裕を持たせる
-            if (Utils.isSafari() === true) {
-                playbackBufferSeconds += 0.3;
-            }
-
-            while (this.player === player && this.getPlaybackBufferSeconds() < playbackBufferSeconds) {
-                await Utils.sleep(0.1);
-            }
-
-            // 待機中に別のチャンネルへ切り替わった場合は、破棄済みの映像を操作しない
-            if (this.player !== player) return;
-            this.video.playbackRate = 1;
-        };
-        this.video.addEventListener('canplay', startPlaybackAfterBuffering);
     }
 
     loadImage(): void {
+        // 視聴対象から外れたら、MJPEG の読み込みを待たずに HQ 切り替えを取り消す
+        this.qualitySwitch?.controller.abort();
         const streamPath = `${Utils.api_base_url}/streams/live/${this.ch.display_channel_id}/360p/i-mjpeg`;
         if (this.img.getAttribute('src') === streamPath) {
             return;
@@ -404,41 +378,71 @@ class ChannelFrame {
     }
 
     loadVideo(quality: '360p' | '810p' = '360p'): void {
-        if (mpegts.getFeatureList().mseLivePlayback) {
-            if (this.player !== null && this.currentVideoQuality === quality) return;
-            // MJPEG のロード完了を待たずに同じチャンネルへ戻ると、以前の Player がまだ残っていることがある
-            // 同じ HTMLVideoElement に複数の Player を紐付けると MSE の状態が競合するため、必ず以前の Player を破棄する
-            this.unloadVideo();
+        if (mpegts.getFeatureList().mseLivePlayback !== true) {
+            this.tuner.onTuned();
+            return;
+        }
 
+        const currentPlayer = this.player;
+        const bufferSeconds = PlayerUtils.getNetworkCircuitType() === 'Cellular'
+            ? LIVE_PLAYBACK_BUFFER_SECONDS_STABLE
+            : LIVE_PLAYBACK_BUFFER_SECONDS;
+        if (currentPlayer === null) {
+            // MJPEG から動画に切り替える場合は、現在の video に配信を紐付ける
             const streamPath = `${Utils.api_base_url}/streams/live/${this.ch.display_channel_id}/${quality}/mpegts`;
-            const player = mpegts.createPlayer({
-                type: 'mse',
-                isLive: true,
-                url: streamPath,
-            });
+            const player = mpegts.createPlayer({ type: 'mse', isLive: true, url: streamPath });
             this.player = player;
             this.currentVideoQuality = quality;
+            this.playbackStartup = new AbortController();
             player.attachMediaElement(this.video);
+
+            // 動画のロード完了前に画像表示へ戻った場合は、新しく読み込み始めた MJPEG を解除しない
+            const { signal } = this.playbackStartup;
+            this.video.addEventListener('loadeddata', () => {
+                if (this.isListening) this.unloadImage();
+            }, { once: true, signal });
+            StartWholechPlayback(this.video, signal, bufferSeconds);
             player.load();
+            return;
         }
+
+        // 選局や HQ トグルの連打で目標画質が変わった場合は、準備中の配信だけを取り消す
+        if (quality === this.qualitySwitch?.quality) return;
+        this.qualitySwitch?.controller.abort();
+        if (quality === this.currentVideoQuality) {
+            // MJPEG のロード完了前に同じチャンネルへ戻った場合は、既に表示できる動画を維持する
+            if (this.video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) this.unloadImage();
+            return;
+        }
+
+        const controller = new AbortController();
+        this.qualitySwitch = { quality, controller };
+        const streamPath = `${Utils.api_base_url}/streams/live/${this.ch.display_channel_id}/${quality}/mpegts`;
+        SwitchWholechStream(this.video, streamPath, controller, bufferSeconds, (video, player) => {
+            this.playbackStartup?.abort();
+            this.playbackStartup = null;
+            this.qualitySwitch = null;
+            this.video = video;
+            this.player = player;
+            this.currentVideoQuality = quality;
+            this.unloadImage();
+            currentPlayer.destroy();
+        }, () => {
+            this.qualitySwitch = null;
+        }, () => {
+            this.tuner.onTuned();
+        });
     }
 
     unloadVideo(): void {
-        // 次に作成する Player では再び再生開始待機処理を実行する
-        this.playbackStartupStarted = false;
-        if (this.player !== null) {
-            // 破棄処理中に新しい Player が this.player に入っても巻き込まないよう、先に参照を切り離す
-            const player = this.player;
-            this.player = null;
-            player.unload();
-            player.detachMediaElement();
-            player.destroy();
-        }
-    }
+        this.qualitySwitch?.controller.abort();
+        this.playbackStartup?.abort();
+        this.playbackStartup = null;
 
-    getPlaybackBufferSeconds(): number {
-        if (this.video.buffered.length === 0) return 0;
-        return Math.max(this.video.buffered.end(this.video.buffered.length - 1) - this.video.currentTime, 0);
+        // 破棄処理中に新しい Player が this.player に入っても巻き込まないよう、先に参照を切り離す
+        const player = this.player;
+        this.player = null;
+        player?.destroy();
     }
 
     updateProgramInfo(ch: ILiveChannel): void {
@@ -553,7 +557,9 @@ class App {
         await this.channelManager.updateChannels();
         this.createChannelFrames();
         this.tuner.setOnTuned(() => {
-            this.highQualitySw.checked = false;
+            const frame = this.chFrames.find(frame => frame.isListening);
+            this.highQualitySw.checked = frame?.player != null &&
+                (frame.qualitySwitch?.quality ?? frame.currentVideoQuality) === '810p';
         });
         this.uiController.setOnTuning((ch) => this.tuner.tune(ch));
         this.uiController.setOnTileSplitClick(() => this.tuner.tune('all'));

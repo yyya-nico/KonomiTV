@@ -6,6 +6,7 @@ import type { ILiveChannel, ILiveChannelsList } from '@/services/Channels';
 
 import Utils from '@/utils';
 import { MoveWholechFocus } from '@/utils/WholechFocus';
+import { StartWholechPlayback, SwitchWholechStream } from '@/utils/WholechPlayback';
 
 
 // 組み込みプレイヤーと同様に、再生開始前に確保する再生バッファ (秒単位)
@@ -274,8 +275,7 @@ class Tuner {
 
         const nextSingleUnmutedFrame = typeof unmutePos === 'number' ? this.chFrames[unmutePos] : null;
         if (previousSingleUnmutedFrame !== null &&
-            previousSingleUnmutedFrame !== nextSingleUnmutedFrame &&
-            previousSingleUnmutedFrame.currentQuality === '810p') {
+            previousSingleUnmutedFrame !== nextSingleUnmutedFrame) {
             previousSingleUnmutedFrame.reloadWithQuality('360p');
         }
 
@@ -324,9 +324,10 @@ class ChannelFrame {
     title: HTMLElement;
     startTime: HTMLElement;
     endTime: HTMLElement;
-    player: any; // mpegts.Player
+    player: ReturnType<typeof mpegts.createPlayer> | null;
     currentQuality: '360p' | '810p';
-    playbackStartupGeneration: number;
+    playbackStartup: AbortController | null;
+    qualitySwitch: { quality: ChannelFrame['currentQuality']; controller: AbortController } | null;
 
     constructor(ch: ILiveChannel, tuner: Tuner) {
         this.ch = ch;
@@ -340,8 +341,10 @@ class ChannelFrame {
         this.endTime = null as any;
         this.player = null;
         this.currentQuality = '360p';
-        // initPlayer() / 再読み込みごとの世代を保持し、古いバッファ待機処理が映像を操作することを防ぐ
-        this.playbackStartupGeneration = 0;
+        // 再読み込み時に、表示中の映像のバッファ待機を取り消す
+        this.playbackStartup = null;
+        // 画質切り替え中だけ、次の画質と準備を取り消すためのコントローラーを保持する
+        this.qualitySwitch = null;
         this.createElement();
         this.setupEventListeners();
         this.initPlayer();
@@ -393,6 +396,8 @@ class ChannelFrame {
     }
 
     handleVolumeChange(e: Event & { target: HTMLVideoElement }): void {
+        // 切り替え直前に旧 video で発生したイベントは無視する
+        if (e.target !== this.video) return;
         this.elem.classList.toggle('listening', !e.target.muted);
     }
 
@@ -406,78 +411,54 @@ class ChannelFrame {
             });
             this.player.attachMediaElement(this.video);
             this.reloadButton.addEventListener('click', (e: Event) => this.handleReload(e as MouseEvent));
-            this.startPlaybackAfterBuffering();
+            this.playbackStartup = new AbortController();
+            StartWholechPlayback(this.video, this.playbackStartup.signal, LIVE_PLAYBACK_BUFFER_SECONDS);
             this.player.load();
         }
     }
 
-    startPlaybackAfterBuffering(): void {
-        const playbackStartupGeneration = ++this.playbackStartupGeneration;
-        let playbackStartupStarted = false;
-
-        // 再生可能になった直後は再生速度を 0 にしてバッファを貯め、映像が途切れにくくなってから再生を始める
-        const startPlayback = async (): Promise<void> => {
-            if (playbackStartupStarted === true || playbackStartupGeneration !== this.playbackStartupGeneration) return;
-            playbackStartupStarted = true;
-            this.video.removeEventListener('canplay', startPlayback);
-            this.video.playbackRate = 0;
-
-            // Safari の MSE はバッファ量が揺らぎやすいため、組み込みプレイヤーと同じく 0.3 秒余裕を持たせる
-            const playbackBufferSeconds = LIVE_PLAYBACK_BUFFER_SECONDS + (Utils.isSafari() === true ? 0.3 : 0);
-            while (playbackStartupGeneration === this.playbackStartupGeneration &&
-                   this.getPlaybackBufferSeconds() < playbackBufferSeconds) {
-                await Utils.sleep(0.1);
-            }
-
-            // 待機中に再読み込みされた場合は、以前の映像に対する処理を完了させない
-            if (playbackStartupGeneration !== this.playbackStartupGeneration) return;
-            this.video.playbackRate = 1;
-        };
-        this.video.addEventListener('canplay', startPlayback);
-    }
-
-    getPlaybackBufferSeconds(): number {
-        if (this.video.buffered.length === 0) return 0;
-        return Math.max(this.video.buffered.end(this.video.buffered.length - 1) - this.video.currentTime, 0);
-    }
-
     reloadWithQuality(quality: '360p' | '810p'): void {
-        if (mpegts.getFeatureList().mseLivePlayback !== true) return;
-        if (quality === this.currentQuality) return;
         const currentPlayer = this.player;
-        // 再読み込み時に古い Player の canplay 待機処理が新しい映像へ干渉しないよう、世代を進める
-        this.playbackStartupGeneration++;
-        if (currentPlayer !== null) {
-            currentPlayer.unload();
-            currentPlayer.detachMediaElement();
-            currentPlayer.destroy();
-            this.player = null;
-        }
+        if (currentPlayer === null || quality === this.qualitySwitch?.quality) return;
+
+        // 準備中に画質が戻された場合は、準備中の配信だけを終了する
+        this.qualitySwitch?.controller.abort();
+        if (quality === this.currentQuality) return;
+
+        const controller = new AbortController();
+        this.qualitySwitch = { quality, controller };
         const streamPath = `${Utils.api_base_url}/streams/live/${this.ch.display_channel_id}/${quality}/mpegts`;
-        this.player = mpegts.createPlayer({
-            type: 'mse',
-            isLive: true,
-            url: streamPath,
+        SwitchWholechStream(this.video, streamPath, controller, LIVE_PLAYBACK_BUFFER_SECONDS, (video, player) => {
+            this.playbackStartup?.abort();
+            this.playbackStartup = null;
+            this.qualitySwitch = null;
+            this.video = video;
+            this.player = player;
+            this.currentQuality = quality;
+            video.addEventListener('volumechange', (e: Event) => this.handleVolumeChange(e as Event & { target: HTMLVideoElement }));
+            currentPlayer.destroy();
+        }, () => {
+            this.qualitySwitch = null;
+        }, () => {
+            this.tuner.onTuned();
         });
-        this.currentQuality = quality;
-        this.player.attachMediaElement(this.video);
-        this.startPlaybackAfterBuffering();
-        this.player.load();
-        this.player.play();
     }
 
     handleReload(e: MouseEvent): void {
         e.stopPropagation();
         // Shift キーで読み込みを停止する場合も含め、現在実行中の再生開始待機処理を無効化する
-        this.playbackStartupGeneration++;
-        this.player.unload();
+        this.qualitySwitch?.controller.abort();
+        this.tuner.onTuned();
+        this.playbackStartup?.abort();
+        this.player?.unload();
         if (e.shiftKey) {
             alert('Shiftキーを押しながらクリックしたため、読み込み停止をしました。');
             return;
         }
-        this.startPlaybackAfterBuffering();
-        this.player.load();
-        this.player.play();
+        this.playbackStartup = new AbortController();
+        StartWholechPlayback(this.video, this.playbackStartup.signal, LIVE_PLAYBACK_BUFFER_SECONDS);
+        this.player?.load();
+        void this.video.play().catch(() => {});
     }
 
     updateProgramInfo(ch: ILiveChannel): void {
@@ -592,7 +573,9 @@ class App {
         await this.channelManager.updateChannels();
         this.createChannelFrames();
         this.tuner.setOnTuned(() => {
-            this.highQualitySw.checked = false;
+            const frame = this.chFrames.find(frame => frame.video.muted === false);
+            this.highQualitySw.checked = !this.highQualitySw.disabled &&
+                (frame?.qualitySwitch?.quality ?? frame?.currentQuality) === '810p';
         });
         this.uiController.setOnVolumeClick(() => this.tuner.tune('toggle-all'));
         this.uiController.setOnTuning((ch) => this.tuner.tune(ch));

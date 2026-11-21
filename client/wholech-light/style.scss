@@ -176,6 +176,11 @@ body {
             position: absolute;
             top: 0;
             left: 0;
+
+            &.pending-video {
+                opacity: 0;
+                pointer-events: none;
+            }
         }
 
         .overview {
