@@ -376,7 +376,7 @@ class ChannelFrame {
             </div>
         </div>
         <div class="control">
-            <button type="button" class="reload btn" title="再読み込み"><i class="material-icons">refresh</i></button>
+            <button type="button" class="reload btn" title="再読み込み" tabindex="-1"><i class="material-icons">refresh</i></button>
         </div>
         `;
         this.video = this.elem.querySelector('video')!;
