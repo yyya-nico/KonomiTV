@@ -1,10 +1,10 @@
 from collections.abc import AsyncGenerator
 from typing import Annotated
 
-from anyio import CancelScope
+from anyio import CancelScope, create_task_group
 from fastapi import APIRouter, HTTPException, Path, status
 from fastapi.responses import Response, StreamingResponse
-from starlette.types import Send
+from starlette.types import Receive, Scope, Send
 
 from app.models.Channel import Channel
 from app.streams.LiveMosaicStream import LiveMosaicStream, MosaicQuality
@@ -33,6 +33,35 @@ class MosaicStreamingResponse(StreamingResponse):
         # stream_response() の送信失敗時にも明示的に閉じられるよう、購読のジェネレーターを保持する
         self._stream = stream
         super().__init__(stream, media_type='video/mp2t', headers={'Cache-Control': 'no-store'})
+
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """
+        MPEG-TS の送信と並行してクライアントの切断を監視する。
+
+        Args:
+            scope (Scope): ASGI リクエストのスコープ
+            receive (Receive): ASGI の受信関数
+            send (Send): ASGI の送信関数
+
+        Returns:
+            None
+        """
+
+        # ASGI のバージョンや send() が切断時に例外を返すかにかかわらず、受信側でも切断を検知する
+        async with create_task_group() as group:
+            async def SendStream() -> None:
+                try:
+                    await self.stream_response(send)
+                except OSError:
+                    # 送信側で切断が先に判明した場合も、受信待ちを解除する
+                    pass
+                finally:
+                    group.cancel_scope.cancel()
+
+            group.start_soon(SendStream)
+            await self.listen_for_disconnect(receive)
+            group.cancel_scope.cancel()
 
 
     async def stream_response(self, send: Send) -> None:

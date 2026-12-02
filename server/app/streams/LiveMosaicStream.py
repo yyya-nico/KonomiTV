@@ -116,6 +116,40 @@ async def StopFFmpeg(process: asyncio.subprocess.Process) -> None:
     await process.communicate()
 
 
+async def StartFFmpeg(
+    options: list[str], *, use_stdin: bool = False, log_stderr: bool = False, limit: int = 65536,
+) -> asyncio.subprocess.Process:
+    """
+    FFmpeg を起動し、起動とキャンセルが重なった場合も生成したプロセスを回収する。
+
+    Args:
+        options (list[str]): FFmpeg のコマンドライン引数
+        use_stdin (bool): 標準入力に放送 TS を流すか
+        log_stderr (bool): 標準エラー出力をパイプで読むか
+        limit (int): 標準出力と標準エラー出力の読み取りバッファの上限
+
+    Returns:
+        asyncio.subprocess.Process: 呼び出し元が StopFFmpeg() で回収する子プロセス
+    """
+
+    # 起動結果が呼び出し元に届く前に切断されても、プロセスの所有権を失わないようにする
+    startup = asyncio.create_task(asyncio.create_subprocess_exec(
+        LIBRARY_PATH['FFmpeg'], *options,
+        stdin=asyncio.subprocess.PIPE if use_stdin else asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE if log_stderr else asyncio.subprocess.DEVNULL,
+        limit=limit,
+    ))
+    try:
+        return await asyncio.shield(startup)
+    except asyncio.CancelledError:
+        # 起動失敗も回収し、元のキャンセルを呼び出し元へ伝える
+        result = (await asyncio.gather(startup, return_exceptions=True))[0]
+        if isinstance(result, asyncio.subprocess.Process):
+            await StopFFmpeg(result)
+        raise
+
+
 class LiveMosaicStream:
     """ 放送 TS を独立に受信・デコードし、合成映像を視聴者間で共有する。 """
 
@@ -362,9 +396,7 @@ class LiveMosaicStream:
                 '-flush_packets', '1', '-f', 'mpegts', 'pipe:1',
             ]
 
-            process = await asyncio.create_subprocess_exec(
-                LIBRARY_PATH['FFmpeg'], *options, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-            )
+            process = await StartFFmpeg(options, log_stderr=True)
             assert process.stdout is not None
             assert process.stderr is not None
 
@@ -410,6 +442,8 @@ class LiveMosaicStream:
                 await StopFFmpeg(process)
             await asyncio.gather(*decoders, return_exceptions=True)
             await asyncio.gather(*(server.wait_closed() for server in servers))
+            if started:
+                logging.info(f'[{self._owner_id}] Mosaic stream stopped.')
         return started
 
 
@@ -473,6 +507,8 @@ class LiveMosaicStream:
         """
 
         channel_owner_id = f'{self._owner_id}-{channel.display_channel_id}'
+        task = asyncio.current_task()
+        assert task is not None
         while True:
             process: asyncio.subprocess.Process | None = None
             writer_task: asyncio.Task[None] | None = None
@@ -498,9 +534,8 @@ class LiveMosaicStream:
                         '-map', video_stream, '-an', '-vf', video_filter, '-c:v', 'rawvideo', '-threads:v', '1',
                         '-pix_fmt', 'nv12', '-flush_packets', '1', '-f', 'rawvideo', 'pipe:1',
                     ]
-                    process = await asyncio.create_subprocess_exec(
-                        LIBRARY_PATH['FFmpeg'], *options,
-                        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+                    process = await StartFFmpeg(
+                        options, use_stdin=True,
                         # NV12 の1フレームを読み切る前に stdout の読み取り停止・再開を繰り返さないようにする
                         limit=len(self._black_frame),
                     )
@@ -530,10 +565,16 @@ class LiveMosaicStream:
                             tile.pushFrame(frame, asyncio.get_running_loop().time())
                             decoded_frame = True
                     finally:
-                        # 受信リーダーが閉じられる前に読み取りタスクを停止する
+                        # チューナーや HTTP 接続の終了待ちより先に、ローカルの FFmpeg を回収する
                         writer_task.cancel()
                         await asyncio.gather(writer_task, return_exceptions=True)
+                        await StopFFmpeg(process)
             except (aiohttp.ClientError, asyncio.IncompleteReadError, OSError) as error:
+                # チューナー解放中の例外で CancelledError が上書きされても、切断後に局を再起動しない
+                if task.cancelling():
+                    logging.warning(f'[{channel_owner_id}] Tile cleanup failed: {type(error).__name__}: {error}')
+                    raise asyncio.CancelledError from error
+
                 # デコーダー起動後に入力を処理できなかった場合、この局だけソフトウェア経路を試す
                 retry_without_qsv = qsv_device is not None and process is not None and not decoded_frame
                 if retry_without_qsv:
@@ -541,8 +582,6 @@ class LiveMosaicStream:
                 logging.debug(f'[{channel_owner_id}] Tile input stopped: {error}')
             finally:
                 tile.resetFrames()
-                if process is not None:
-                    await StopFFmpeg(process)
 
             if retry_without_qsv:
                 qsv_device = None
