@@ -5,6 +5,7 @@ import mpegts from 'mpegts.js';
 import type { ILiveChannelsList } from '@/services/Channels';
 
 import Utils from '@/utils/Utils';
+import { MoveWholechFocus } from '@/utils/WholechFocus';
 
 
 
@@ -13,6 +14,7 @@ const channels = document.querySelector<HTMLDivElement>('#channels')!;
 const status = document.querySelector<HTMLParagraphElement>('#status')!;
 const showInfoButton = document.querySelector<HTMLButtonElement>('#show-info')!;
 const fullscreenButton = document.querySelector<HTMLButtonElement>('#fullscreen')!;
+const fullscreenIcon = fullscreenButton.querySelector<HTMLElement>('.material-icons')!;
 
 // ページを離れたときに、合成配信の HTTP 接続と番組情報の取得を終了する
 let player: mpegts.Player | null = null;
@@ -35,13 +37,23 @@ async function updateProgramInfo(signal: AbortSignal): Promise<void> {
                 tile.className = 'channel';
                 tile.dataset.channelId = channel.id;
 
-                const name = document.createElement('span');
-                name.className = 'channel__name';
-                name.textContent = name.title = channel.name;
+                // 他の視聴画面と同じ位置に、リモコン番号と局ロゴをまとめて表示する
+                const station = document.createElement('div');
+                station.className = 'channel__station';
+                station.title = channel.name;
+
+                const remocon = document.createElement('span');
+                remocon.textContent = String(channel.remocon_id);
+
+                const logo = document.createElement('img');
+                logo.className = 'channel__logo';
+                logo.src = `${Utils.api_base_url}/channels/${channel.id}/logo`;
+                logo.alt = channel.name;
+                station.append(remocon, logo);
 
                 const program = document.createElement('span');
                 program.className = 'channel__program';
-                tile.append(name, program);
+                tile.append(station, program);
                 channels.append(tile);
             }
         }
@@ -102,10 +114,11 @@ function startPlayback(): void {
     }
 }
 
-// 操作部は固定し、画面表示ボタンで映像に重ねる局名・番組名だけを切り替える
+// 映像に重ねる局と番組の情報を、フェードで表示・非表示にする
 showInfoButton.addEventListener('click', () => {
-    channels.hidden = !channels.hidden;
-    showInfoButton.setAttribute('aria-pressed', String(!channels.hidden));
+    const isHidden = channels.classList.toggle('channels--hidden');
+    channels.setAttribute('aria-hidden', String(isHidden));
+    showInfoButton.setAttribute('aria-pressed', String(!isHidden));
 });
 
 fullscreenButton.addEventListener('click', async () => {
@@ -122,8 +135,31 @@ fullscreenButton.addEventListener('click', async () => {
 });
 
 document.addEventListener('fullscreenchange', () => {
-    fullscreenButton.setAttribute('aria-pressed', String(document.fullscreenElement !== null));
+    const isFullscreen = document.fullscreenElement !== null;
+    fullscreenIcon.textContent = isFullscreen ? 'fullscreen_exit' : 'fullscreen';
+    fullscreenButton.title = isFullscreen ? '全画面表示を終了(F)' : '全画面表示(F)';
+    fullscreenButton.setAttribute('aria-pressed', String(isFullscreen));
 });
+
+window.addEventListener('keydown', (event) => {
+    // IME の変換中や、ブラウザーのショートカットとの組み合わせでは動作させない
+    if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
+
+    // 他の視聴画面と同様に、方向キーでも操作ボタンへフォーカスを移動できるようにする
+    const key = event.key;
+    if (key === 'ArrowUp' || key === 'ArrowRight' || key === 'ArrowDown' || key === 'ArrowLeft') {
+        if (!event.shiftKey) MoveWholechFocus(event, key, channels);
+        return;
+    }
+
+    // キーを押し続けた場合の連続切り替えは防ぐ
+    const button = key.toLowerCase() === 'd' ? showInfoButton : key.toLowerCase() === 'f' ? fullscreenButton : null;
+    if (!button || event.repeat) return;
+    event.preventDefault();
+    button.focus();
+    button.click();
+});
+
 video.addEventListener('playing', () => { status.hidden = true; });
 
 window.addEventListener('pageshow', () => {

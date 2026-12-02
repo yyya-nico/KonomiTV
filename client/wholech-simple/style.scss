@@ -1,3 +1,7 @@
+:root {
+    --accent-color: #2d96ff;
+}
+
 body {
     display: grid;
     place-items: center;
@@ -5,7 +9,7 @@ body {
     margin: 0;
     overflow: hidden;
     font-family: system-ui, sans-serif;
-    color: #fff;
+    color: #efefef;
     background: #000;
 }
 
@@ -28,9 +32,17 @@ body {
     object-fit: contain;
 }
 
-#channels:not([hidden]) {
+#channels {
     display: grid;
     grid-template: repeat(3, minmax(0, 1fr)) / repeat(3, minmax(0, 1fr));
+    transition:
+        opacity 0.3s,
+        visibility 0.3s;
+
+    &.channels--hidden {
+        visibility: hidden;
+        opacity: 0;
+    }
 }
 
 .channel {
@@ -42,26 +54,34 @@ body {
     font-size: clamp(10px, min(2vw, 3.56dvh), 18px);
     line-height: 1.25;
 
-    &__name,
-    &__program {
-        box-sizing: border-box;
-        max-width: 100%;
-        overflow: hidden;
-        padding: 1px 4px;
-        background: rgb(0 0 0 / 72%);
+    &__station {
+        display: flex;
+        align-items: center;
+        gap: 2px;
+        margin: 2px 0 0 2px;
+        padding: 1px 2px;
+        border-radius: 4px;
+        background: #00000099;
+        font-size: small;
     }
 
-    &__name {
-        white-space: nowrap;
-        text-overflow: ellipsis;
+    &__logo {
+        width: 28px;
+        height: 16px;
+        border-radius: 2px;
+        object-fit: cover;
     }
 
     &__program {
         display: -webkit-box;
         -webkit-box-orient: vertical;
         -webkit-line-clamp: 2;
+        box-sizing: border-box;
         width: 100%;
+        padding: 0 2px;
+        overflow: hidden;
         overflow-wrap: anywhere;
+        background: rgb(0 0 0 / 50%);
     }
 }
 
@@ -83,19 +103,45 @@ body {
     right: max(8px, env(safe-area-inset-right));
     bottom: max(8px, env(safe-area-inset-bottom));
     display: flex;
-    gap: 4px;
+    border-radius: 3px;
+    background: rgb(0 0 0 / 60%);
+    user-select: none;
 
     button {
-        min-height: 40px;
-        padding: 0 10px;
-        border: 1px solid #666;
-        border-radius: 4px;
+        display: grid;
+        place-items: center;
+        width: 40px;
+        height: 40px;
+        padding: 0;
+        overflow: hidden;
+        border: none;
         color: inherit;
-        background: rgb(0 0 0 / 80%);
+        background: transparent;
         cursor: pointer;
+        opacity: 0.8;
+        transition:
+            color 0.2s,
+            opacity 0.2s;
 
-        &[aria-pressed='true'] {
-            background: #444;
+        &:hover,
+        &:focus-visible {
+            opacity: 1;
         }
+
+        &:focus-visible {
+            outline: 3px solid var(--accent-color);
+            outline-offset: -3px;
+        }
+
+        &#show-info[aria-pressed='true'] {
+            color: var(--accent-color);
+        }
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    #channels,
+    #controls button {
+        transition-duration: 0s;
     }
 }
