@@ -44,6 +44,7 @@ from app.routers import (
     VideosRouter,
     VideoStreamsRouter,
 )
+from app.streams.LiveMosaicHLS import LiveMosaicHLS
 from app.streams.LiveMosaicStream import LiveMosaicStream
 from app.streams.LiveStream import LiveStream
 from app.utils.edcb.EDCBTuner import EDCBTuner
@@ -280,6 +281,7 @@ async def Shutdown():
     cleanup = True
 
     # 合成配信が所有しているチューナーを、全チューナーの一括終了より先に解放する
+    await LiveMosaicHLS.closeAll()
     await LiveMosaicStream.closeAll()
 
     # 全てのライブストリームを終了する
