@@ -1,0 +1,464 @@
+from __future__ import annotations
+
+import asyncio
+import sys
+from collections.abc import AsyncGenerator
+from contextlib import suppress
+from dataclasses import dataclass
+from pathlib import Path
+from typing import ClassVar, Literal
+from uuid import uuid4
+
+import aiohttp
+
+from app import logging
+from app.constants import LIBRARY_PATH
+from app.models.Channel import Channel
+from app.streams.LiveTSInput import OpenMosaicTSInput, UsesMirakurunLiveInput
+
+
+MosaicQuality = Literal['720p', '1080p']
+MosaicClient = asyncio.Queue[bytes | None]
+
+
+@dataclass
+class MosaicTile:
+    """ 合成器へ供給する枠の位置と、最後にデコードしたフレームを保持する。 """
+
+    x: int
+    y: int
+    frame: bytes | None = None
+    updated_at: float = 0.0
+
+
+async def StopFFmpeg(process: asyncio.subprocess.Process) -> None:
+    """
+    FFmpeg を終了し、パイプに残ったデータを回収する。
+
+    Args:
+        process (asyncio.subprocess.Process): 読み書きタスクを停止した後の FFmpeg プロセス
+
+    Returns:
+        None
+    """
+
+    # stdout のバッファが一杯のまま wait() すると終了を待ち続ける場合があるため、パイプも読み切る
+    if process.returncode is None:
+        with suppress(ProcessLookupError):
+            process.kill()
+    await process.communicate()
+
+
+class LiveMosaicStream:
+    """ 放送 TS を独立に受信・デコードし、合成映像を視聴者間で共有する。 """
+
+    FRAME_RATE: ClassVar[str] = '30000/1001'
+    FRAME_INTERVAL: ClassVar[float] = 1001 / 30000
+    FRAME_TIMEOUT: ClassVar[float] = 2.0
+    TS_CHUNK_BYTES: ClassVar[int] = 188 * 128
+    OUTPUT_CHUNK_BYTES: ClassVar[int] = 188 * 16
+    _instances: ClassVar[dict[tuple[MosaicQuality, tuple[str, ...]], LiveMosaicStream]] = {}
+
+    def __init__(self, quality: MosaicQuality, channels: list[Channel]) -> None:
+        """
+        1つのライブ合成セッションを初期化する。
+
+        Args:
+            quality (MosaicQuality): 合成出力の画質
+            channels (list[Channel]): 左上から右下へ配置する地デジの主サービス（1〜9局）
+
+        Returns:
+            None
+        """
+
+        # セッションの共有キーと入力局。subscribe() と run() で参照し、配信中は変更しない
+        self._key = (quality, tuple(channel.display_channel_id for channel in channels))
+        self._channels = channels
+        self._owner_id = f'Mosaic-{uuid4().hex}'
+
+        # 3×3 の枠と黒画面。decodeTile() が NV12 フレームを置き、feedTile() が一定周期で読み取る
+        self._width, self._height = (640, 360) if quality == '1080p' else (426, 240)
+        self._bitrate = '6000k' if quality == '1080p' else '3000k'
+        frame_pixels = self._width * self._height
+        self._black_frame = bytes([16]) * frame_pixels + bytes([128]) * (frame_pixels // 2)
+        canvas_width = 1920 if quality == '1080p' else 1280
+        columns = (0, self._width, canvas_width - self._width)
+        self._tiles = [MosaicTile(columns[index % 3], index // 3 * self._height) for index in range(len(channels))]
+        # 下段が空の場合もキャンバスの寸法を保つため、右下に黒いダミー枠を置く
+        if len(channels) < 7:
+            self._tiles.append(MosaicTile(columns[2], 2 * self._height))
+
+        # 視聴者の出力キューと合成タスク。購読中だけ run() が存在し、最後の切断時に回収する
+        self._clients: set[MosaicClient] = set()
+        self._task: asyncio.Task[None] | None = None
+        self._stopping = False
+
+
+    @classmethod
+    async def subscribe(cls, quality: MosaicQuality, channels: list[Channel]) -> AsyncGenerator[bytes, None]:
+        """
+        同じ局構成と画質の合成セッションに接続する。
+
+        Args:
+            quality (MosaicQuality): 合成出力の画質
+            channels (list[Channel]): 配置順の入力局
+
+        Returns:
+            AsyncGenerator[bytes, None]: MPEG-TS のチャンク
+        """
+
+        key = (quality, tuple(channel.display_channel_id for channel in channels))
+        stream = cls._instances.get(key)
+
+        # 直前の視聴者が切断した場合は、チューナーの解放完了を待ってから再度開く
+        while stream is not None and stream._stopping:
+            assert stream._task is not None
+            await asyncio.shield(asyncio.gather(stream._task, return_exceptions=True))
+            stream = cls._instances.get(key)
+
+        # セッション作成とクライアント登録の間に await を挟まず、多重起動を避ける
+        if stream is None:
+            stream = cls(quality, channels)
+            cls._instances[key] = stream
+            stream._task = asyncio.create_task(stream.run())
+            stream._task.add_done_callback(stream.finish)
+
+        client: MosaicClient = asyncio.Queue(maxsize=32)
+        stream._clients.add(client)
+        try:
+            while (data := await client.get()) is not None:
+                yield data
+        finally:
+            stream._clients.discard(client)
+            if not stream._clients and not stream._stopping:
+                assert stream._task is not None
+                stream._stopping = True
+                stream._task.cancel()
+
+
+    @classmethod
+    async def closeAll(cls) -> None:
+        """
+        サーバーの終了時に、合成プロセスと全入力を回収する。
+
+        Args:
+            なし
+
+        Returns:
+            None
+        """
+
+        tasks: list[asyncio.Task[None]] = []
+        for stream in cls._instances.values():
+            assert stream._task is not None
+            if not stream._stopping:
+                stream._stopping = True
+                stream._task.cancel()
+            tasks.append(stream._task)
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
+    async def run(self) -> None:
+        """
+        合成器を実行し、QSV の起動に失敗した場合はソフトウェアで再試行する。
+
+        Args:
+            なし
+
+        Returns:
+            None
+        """
+
+        try:
+            qsv_device = self.getQSVDevice()
+            if qsv_device is not None:
+                if await self.runCompositor(qsv_device):
+                    return
+                logging.warning(f'[{self._owner_id}] QSV mosaic startup failed. Falling back to software.')
+            await self.runCompositor(None)
+        except (OSError, RuntimeError) as error:
+            logging.error(f'[{self._owner_id}] Mosaic stream failed: {error}')
+
+
+    def finish(self, task: asyncio.Task[None]) -> None:
+        """
+        実行前にキャンセルされた場合も含め、配信タスクの終了を購読者へ通知する。
+
+        Args:
+            task (asyncio.Task[None]): 終了した合成タスク
+
+        Returns:
+            None
+        """
+
+        if not task.cancelled() and (error := task.exception()) is not None:
+            logging.error(f'[{self._owner_id}] Mosaic stream failed:', exc_info=error)
+        # キューが一杯でも終了を通知し、他のクライアントや配信終了を妨げない
+        for client in self._clients:
+            if client.full():
+                client.get_nowait()
+            client.put_nowait(None)
+        self._instances.pop(self._key, None)
+
+
+    @staticmethod
+    def getQSVDevice() -> str | None:
+        """
+        FFmpeg が利用する QSV デバイス候補を選ぶ。
+
+        Args:
+            なし
+
+        Returns:
+            str | None: FFmpeg に渡すデバイス記述。候補がなければ None
+        """
+
+        # Windows では D3D11、Linux では公開された DRM レンダーノードを使う
+        if sys.platform == 'win32':
+            return 'qsv=qs:hw,child_device_type=d3d11va'
+        for node in sorted(Path('/dev/dri').glob('renderD*')):
+            # Intel 以外のノードを優先しない。コンテナに sysfs がなければ実際の起動で判定する
+            vendor = Path('/sys/class/drm') / node.name / 'device/vendor'
+            try:
+                if vendor.read_text().strip() != '0x8086':
+                    continue
+            except OSError:
+                pass
+            return f'qsv=qs:hw,child_device={node}'
+        return None
+
+
+    async def runCompositor(self, qsv_device: str | None) -> bool:
+        """
+        各枠から固定フレームレートで受け取り、合成した MPEG-TS を配信する。
+
+        Args:
+            qsv_device (str | None): QSV デバイス記述。None ならソフトウェア合成
+
+        Returns:
+            bool: 合成 MPEG-TS の出力が一度でも開始したか
+        """
+
+        servers: list[asyncio.Server] = []
+        feeders: list[asyncio.Task[None]] = []
+        decoders: list[asyncio.Task[None]] = []
+        process: asyncio.subprocess.Process | None = None
+        started = False
+        try:
+            options = ['-nostdin', '-hide_banner', '-loglevel', 'error']
+            if qsv_device is not None:
+                options += ['-init_hw_device', qsv_device, '-filter_hw_device', 'qs']
+
+            filters: list[str] = []
+            layout: list[str] = []
+            connected_tiles: set[int] = set()
+            for index, tile in enumerate(self._tiles):
+                # 名前付きパイプの実装差を避け、FFmpeg の入力ごとにループバック TCP を開く
+                def ConnectTile(
+                    _reader: asyncio.StreamReader, writer: asyncio.StreamWriter,
+                    index: int = index, tile: MosaicTile = tile,
+                ) -> None:
+                    # 合成器は枠ごとに1本の接続を開くため、余分な接続へのフレーム送信を防ぐ
+                    if index in connected_tiles:
+                        writer.transport.abort()
+                        return
+                    connected_tiles.add(index)
+                    feeders.append(asyncio.create_task(self.feedTile(tile, writer)))
+
+                server = await asyncio.start_server(ConnectTile, '127.0.0.1', 0)
+                servers.append(server)
+                port = int(server.sockets[0].getsockname()[1])
+                options += [
+                    '-thread_queue_size', '4', '-analyzeduration', '1', '-probesize', '32',
+                    '-f', 'rawvideo', '-pixel_format', 'nv12', '-video_size', f'{self._width}x{self._height}',
+                    '-framerate', self.FRAME_RATE, '-i', f'tcp://127.0.0.1:{port}',
+                ]
+                # xstack_qsv には同じデバイスにアップロードした NV12 を渡す
+                if qsv_device is not None:
+                    filters.append(f'[{index}:v]hwupload=extra_hw_frames=16[v{index}]')
+                    layout.append(f'{tile.x}_{tile.y}_{self._width}x{self._height}')
+                else:
+                    filters.append(f'[{index}:v]format=yuv420p[v{index}]')
+                    layout.append(f'{tile.x}_{tile.y}')
+
+            labels = ''.join(f'[v{index}]' for index in range(len(self._tiles)))
+            stack_filter = 'xstack_qsv' if qsv_device is not None else 'xstack'
+            filters.append(f'{labels}{stack_filter}=inputs={len(self._tiles)}:layout={"|".join(layout)}:fill=black[out]')
+            options += ['-filter_complex', ';'.join(filters), '-map', '[out]', '-an', '-g', '30', '-bf', '0']
+            if qsv_device is not None:
+                options += ['-c:v', 'h264_qsv', '-look_ahead', '0']
+            else:
+                options += ['-c:v', 'libx264', '-preset', 'veryfast', '-tune', 'zerolatency']
+            options += [
+                '-b:v', self._bitrate, '-maxrate', self._bitrate, '-bufsize', self._bitrate,
+                '-color_range', 'tv', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709',
+                '-flush_packets', '1', '-f', 'mpegts', 'pipe:1',
+            ]
+
+            process = await asyncio.create_subprocess_exec(
+                LIBRARY_PATH['FFmpeg'], *options, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            )
+            assert process.stdout is not None
+            assert process.stderr is not None
+
+            async def ReadErrors() -> None:
+                # stderr を継続して回収し、GPU 初期化などの失敗原因をログに残す
+                assert process is not None and process.stderr is not None
+                while line := await process.stderr.readline():
+                    logging.warning(f'[{self._owner_id}] FFmpeg: {line.decode(errors="replace").strip()}')
+
+            feeders.append(asyncio.create_task(ReadErrors()))
+            # 最初は黒のまま合成器を起動し、デバイスの初期化に失敗した時にチューナーを二重取得しない
+            first_data = await asyncio.wait_for(process.stdout.readexactly(self.OUTPUT_CHUNK_BYTES), timeout=12)
+            started = True
+            use_mirakurun = UsesMirakurunLiveInput()
+            for index, channel in enumerate(self._channels):
+                decoders.append(asyncio.create_task(self.decodeTile(channel, self._tiles[index], use_mirakurun, qsv_device)))
+
+            logging.info(f'[{self._owner_id}] {len(self._channels)}-channel {self._key[0]} mosaic started ({stack_filter}).')
+            data = first_data
+            while True:
+                for client in tuple(self._clients):
+                    # 遅い接続は切り離し、TS の途中だけを捨てたり合成器を待たせたりしない
+                    if client.full():
+                        client.get_nowait()
+                        client.put_nowait(None)
+                        self._clients.discard(client)
+                    else:
+                        client.put_nowait(data)
+                if not self._clients:
+                    break
+                data = await asyncio.wait_for(process.stdout.readexactly(self.OUTPUT_CHUNK_BYTES), timeout=12)
+        except (asyncio.IncompleteReadError, TimeoutError, OSError) as error:
+            logging.warning(f'[{self._owner_id}] Mosaic output stopped: {error}')
+        finally:
+            # 新規接続を止め、プロセスと各局のチューナーを回収する
+            self._stopping = self._stopping or not self._clients or started
+            for server in servers:
+                server.close()
+            for task in (*feeders, *decoders):
+                task.cancel()
+            await asyncio.gather(*feeders, return_exceptions=True)
+            if process is not None:
+                await StopFFmpeg(process)
+            await asyncio.gather(*decoders, return_exceptions=True)
+            await asyncio.gather(*(server.wait_closed() for server in servers))
+        return started
+
+
+    async def feedTile(self, tile: MosaicTile, writer: asyncio.StreamWriter) -> None:
+        """
+        受信済みフレームまたは黒画面を、他の入力と独立した周期で合成器へ渡す。
+
+        Args:
+            tile (MosaicTile): 読み出す枠
+            writer (asyncio.StreamWriter): FFmpeg 入力へのループバック TCP 接続
+
+        Returns:
+            None
+        """
+
+        loop = asyncio.get_running_loop()
+        next_frame_at = loop.time()
+        try:
+            while True:
+                # デコーダーがチューナー取得や復旧を待っている間も、合成器には毎フレーム入力を供給する
+                frame = tile.frame if loop.time() - tile.updated_at <= self.FRAME_TIMEOUT else None
+                writer.write(frame if frame is not None else self._black_frame)
+                await writer.drain()
+                next_frame_at = max(next_frame_at + self.FRAME_INTERVAL, loop.time())
+                await asyncio.sleep(max(0, next_frame_at - loop.time()))
+        except OSError:
+            pass
+        finally:
+            # 大きな未送信フレームを残さず、合成器の終了時にもすぐに切断する
+            writer.transport.abort()
+
+
+    async def decodeTile(
+        self, channel: Channel, tile: MosaicTile, use_mirakurun: bool, qsv_device: str | None,
+    ) -> None:
+        """
+        1局のデコードを維持し、入力断があれば他の枠を止めずに復旧する。
+
+        Args:
+            channel (Channel): 受信する局
+            tile (MosaicTile): デコード結果の書き込み先
+            use_mirakurun (bool): Mirakurun / mirakc から受信するか
+            qsv_device (str | None): 利用する QSV デバイス。None ならソフトウェアデコード
+
+        Returns:
+            None
+        """
+
+        channel_owner_id = f'{self._owner_id}-{channel.display_channel_id}'
+        while True:
+            process: asyncio.subprocess.Process | None = None
+            writer_task: asyncio.Task[None] | None = None
+            decoded_frame = False
+            retry_without_qsv = False
+            try:
+                # 受信できた局だけデコーダーを起動する。EDCB の TS は対象サービスを指定して映像を取り出す
+                async with OpenMosaicTSInput(channel, channel_owner_id, use_mirakurun) as reader:
+                    options = ['-nostdin', '-hide_banner', '-loglevel', 'error', '-filter_threads', '2']
+                    video_filter = f'bwdif=mode=send_frame:deint=interlaced,scale={self._width}:{self._height},fps={self.FRAME_RATE},format=nv12'
+                    if qsv_device is not None:
+                        options += [
+                            '-init_hw_device', qsv_device, '-filter_hw_device', 'qs',
+                            '-hwaccel', 'qsv', '-hwaccel_device', 'qs', '-hwaccel_output_format', 'qsv',
+                        ]
+                        video_filter = (
+                            f'vpp_qsv=deinterlace=advanced:w={self._width}:h={self._height}:framerate={self.FRAME_RATE},'
+                            'hwdownload,format=nv12'
+                        )
+                    video_stream = '0:v:0' if use_mirakurun else f'0:p:{channel.service_id}:v:0'
+                    options += [
+                        '-threads', '2', '-f', 'mpegts', '-analyzeduration', '1000000', '-i', 'pipe:0',
+                        '-map', video_stream, '-an', '-vf', video_filter, '-c:v', 'rawvideo', '-threads:v', '1',
+                        '-pix_fmt', 'nv12', '-flush_packets', '1', '-f', 'rawvideo', 'pipe:1',
+                    ]
+                    process = await asyncio.create_subprocess_exec(
+                        LIBRARY_PATH['FFmpeg'], *options,
+                        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+                    )
+                    assert process.stdin is not None
+                    assert process.stdout is not None
+                    stdin = process.stdin
+
+                    async def WriteTS() -> None:
+                        # TS の読み取りとデコード済みフレームの読み取りを並行して進める
+                        try:
+                            while True:
+                                chunk = await asyncio.wait_for(reader.readexactly(self.TS_CHUNK_BYTES), timeout=15)
+                                stdin.write(chunk)
+                                await stdin.drain()
+                        except (aiohttp.ClientError, asyncio.IncompleteReadError, OSError):
+                            pass
+                        finally:
+                            stdin.close()
+
+                    writer_task = asyncio.create_task(WriteTS())
+                    try:
+                        while True:
+                            timeout = 5 if decoded_frame else 15
+                            tile.frame = await asyncio.wait_for(process.stdout.readexactly(len(self._black_frame)), timeout=timeout)
+                            tile.updated_at = asyncio.get_running_loop().time()
+                            decoded_frame = True
+                    finally:
+                        # 受信リーダーが閉じられる前に読み取りタスクを停止する
+                        writer_task.cancel()
+                        await asyncio.gather(writer_task, return_exceptions=True)
+            except (aiohttp.ClientError, asyncio.IncompleteReadError, OSError) as error:
+                # デコーダー起動後に入力を処理できなかった場合、この局だけソフトウェア経路を試す
+                retry_without_qsv = qsv_device is not None and process is not None and not decoded_frame
+                logging.debug(f'[{channel_owner_id}] Tile input stopped: {error}')
+            finally:
+                tile.frame = None
+                if process is not None:
+                    await StopFFmpeg(process)
+
+            if retry_without_qsv:
+                qsv_device = None
+            else:
+                # 放送休止やチューナー不足の局は黒表示のまま間隔を空けて再接続する
+                await asyncio.sleep(10)

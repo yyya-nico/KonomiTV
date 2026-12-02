@@ -30,6 +30,7 @@ from app.routers import (
     DataBroadcastingRouter,
     LiveStreamsRouter,
     MaintenanceRouter,
+    MosaicStreamsRouter,
     NiconicoRouter,
     ProgramsRouter,
     RecordingPresetsRouter,
@@ -43,6 +44,7 @@ from app.routers import (
     VideosRouter,
     VideoStreamsRouter,
 )
+from app.streams.LiveMosaicStream import LiveMosaicStream
 from app.streams.LiveStream import LiveStream
 from app.utils.edcb.EDCBTuner import EDCBTuner
 from app.utils.FastAPITaskUtil import repeat_every
@@ -74,6 +76,7 @@ app.include_router(ProgramsRouter.router)
 app.include_router(VideosRouter.router)
 app.include_router(SeriesRouter.router)
 app.include_router(LiveStreamsRouter.router)
+app.include_router(MosaicStreamsRouter.router)
 app.include_router(VideoStreamsRouter.router)
 app.include_router(ReservationsRouter.router)
 app.include_router(ReservationConditionsRouter.router)
@@ -275,6 +278,9 @@ async def Shutdown():
     if cleanup is True:
         return
     cleanup = True
+
+    # 合成配信が所有しているチューナーを、全チューナーの一括終了より先に解放する
+    await LiveMosaicStream.closeAll()
 
     # 全てのライブストリームを終了する
     for live_stream in LiveStream.getAllLiveStreams():

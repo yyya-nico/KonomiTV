@@ -21,7 +21,6 @@ from biim.mpeg2ts import ts
 from app import logging
 from app.config import Config
 from app.constants import (
-    API_REQUEST_HEADERS,
     HTTPX_CLIENT,
     LIBRARY_PATH,
     LOGS_DIR,
@@ -30,6 +29,7 @@ from app.constants import (
 )
 from app.models.Channel import Channel
 from app.streams.LivePSIDataArchiver import LivePSIDataArchiver
+from app.streams.LiveTSInput import OpenMirakurunServiceStream, UsesMirakurunLiveInput
 from app.utils import GetMirakurunAPIEndpointURL
 from app.utils.edcb.EDCBTuner import EDCBTuner
 from app.utils.edcb.PipeStreamReader import PipeStreamReader
@@ -468,8 +468,7 @@ class LiveEncodingTask:
             bool: チューナーを確保できたかどうか
         """
 
-        CONFIG = Config()
-        BACKEND_TYPE: Literal['EDCB', 'Mirakurun'] = 'Mirakurun' if CONFIG.general.always_receive_tv_from_mirakurun is True else CONFIG.general.backend
+        BACKEND_TYPE: Literal['EDCB', 'Mirakurun'] = 'Mirakurun' if UsesMirakurunLiveInput() else 'EDCB'
         assert BACKEND_TYPE == 'Mirakurun', 'This method is only for Mirakurun backend.'
 
         # Mirakurun / mirakc は通常チャンネルタイプが GR, BS, CS, SKY しかないので、
@@ -539,7 +538,7 @@ class LiveEncodingTask:
 
         # バックエンドの種類を取得
         ## always_receive_tv_from_mirakurun が True なら、バックエンドに関わらず常に Mirakurun / mirakc から受信する
-        BACKEND_TYPE: Literal['EDCB', 'Mirakurun'] = 'Mirakurun' if CONFIG.general.always_receive_tv_from_mirakurun is True else CONFIG.general.backend
+        BACKEND_TYPE: Literal['EDCB', 'Mirakurun'] = 'Mirakurun' if UsesMirakurunLiveInput() else 'EDCB'
 
         # エンコーダーの種類を取得
         ENCODER_TYPE = CONFIG.general.encoder
@@ -737,19 +736,11 @@ class LiveEncodingTask:
                 self.live_stream.setStatus('Standby', 'チューナーを確保しています…')
                 await self.acquireMirakurunTuner(channel.type)
 
-                # Mirakurun 形式のサービス ID
-                # NID と SID を 5 桁でゼロ埋めした上で int に変換する
-                mirakurun_service_id = int(str(channel.network_id).zfill(5) + str(channel.service_id).zfill(5))
-
                 # Mirakurun の Service Stream API へ HTTP リクエストを開始
                 self.live_stream.setStatus('Standby', 'チューナーを起動しています…')
                 session = aiohttp.ClientSession()
                 try:
-                    response = await session.get(
-                        url = GetMirakurunAPIEndpointURL(f'/api/services/{mirakurun_service_id}/stream'),
-                        headers = {**API_REQUEST_HEADERS, 'X-Mirakurun-Priority': '0'},
-                        timeout = aiohttp.ClientTimeout(connect=15, sock_connect=15, sock_read=15)
-                    )
+                    response = await OpenMirakurunServiceStream(session, channel)
                 except (TimeoutError, aiohttp.ClientConnectorError):
 
                     # 番組名に「放送休止」などが入っていれば停波によるものとみなし、そうでないならチューナーへの接続に失敗したものとする
