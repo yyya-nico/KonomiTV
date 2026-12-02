@@ -159,23 +159,22 @@ class LiveMosaicStream:
     FRAME_TIMEOUT: ClassVar[float] = 2.0
     TS_CHUNK_BYTES: ClassVar[int] = 188 * 128
     OUTPUT_CHUNK_BYTES: ClassVar[int] = 188 * 16
-    _instances: ClassVar[dict[tuple[MosaicQuality, tuple[str, ...], bool], LiveMosaicStream]] = {}
+    _instances: ClassVar[dict[tuple[MosaicQuality, tuple[str, ...]], LiveMosaicStream]] = {}
 
-    def __init__(self, quality: MosaicQuality, channels: list[Channel], with_audio: bool = False) -> None:
+    def __init__(self, quality: MosaicQuality, channels: list[Channel]) -> None:
         """
         1つのライブ合成セッションを初期化する。
 
         Args:
             quality (MosaicQuality): 合成出力の画質
             channels (list[Channel]): 左上から右下へ配置する地デジの主サービス（1〜9局）
-            with_audio (bool): 合成 TS に局別音声を含めるか
 
         Returns:
             None
         """
 
         # セッションの共有キーと入力局。subscribe() と run() で参照し、配信中は変更しない
-        self._key = (quality, tuple(channel.display_channel_id for channel in channels), with_audio)
+        self._key = (quality, tuple(channel.display_channel_id for channel in channels))
         self._channels = channels
         self._owner_id = f'Mosaic-{uuid4().hex}'
 
@@ -191,8 +190,10 @@ class LiveMosaicStream:
         if len(channels) < 7:
             self._tiles.append(MosaicTile(columns[2], 2 * self._height))
 
-        # 視聴者の出力キューと合成タスク。購読中だけ run() が存在し、最後の切断時に回収する
-        self._clients: set[MosaicClient] = set()
+        # 映像のみの公開 TS と HLS 用の音声付き TS で出力先を分け、合成タスクは購読全体で共有する
+        self._clients: dict[bool, set[MosaicClient]] = {False: set(), True: set()}
+        # HLS 購読があるときだけ、各局の受信タスクが TS を音声デコーダーへ分岐する
+        self._audio_requested = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
         self._stopping = False
 
@@ -213,7 +214,7 @@ class LiveMosaicStream:
             AsyncGenerator[bytes, None]: MPEG-TS のチャンク
         """
 
-        key = (quality, tuple(channel.display_channel_id for channel in channels), with_audio)
+        key = (quality, tuple(channel.display_channel_id for channel in channels))
         stream = cls._instances.get(key)
 
         # 直前の視聴者が切断した場合は、チューナーの解放完了を待ってから再度開く
@@ -224,22 +225,66 @@ class LiveMosaicStream:
 
         # セッション作成とクライアント登録の間に await を挟まず、多重起動を避ける
         if stream is None:
-            stream = cls(quality, channels, with_audio)
+            stream = cls(quality, channels)
             cls._instances[key] = stream
             stream._task = asyncio.create_task(stream.run())
             stream._task.add_done_callback(stream.finish)
 
         client: MosaicClient = asyncio.Queue(maxsize=32)
-        stream._clients.add(client)
+        stream._clients[with_audio].add(client)
+        if with_audio:
+            stream._audio_requested.set()
         try:
             while (data := await client.get()) is not None:
                 yield data
         finally:
-            stream._clients.discard(client)
-            if not stream._clients and not stream._stopping:
-                assert stream._task is not None
-                stream._stopping = True
-                stream._task.cancel()
+            stream._clients[with_audio].discard(client)
+            stream.stopIfUnused()
+
+
+    def stopIfUnused(self) -> None:
+        """
+        購読がなくなった出力の処理を止め、全出力が不要なら受信も終了する。
+
+        Args:
+            なし
+
+        Returns:
+            None
+        """
+
+        if not self._clients[True]:
+            self._audio_requested.clear()
+        if not any(self._clients.values()) and not self._stopping:
+            assert self._task is not None
+            self._stopping = True
+            # 合成タスク自身が最後の購読を切った場合は送信ループを抜け、後始末への await をキャンセルしない
+            if self._task is not asyncio.current_task():
+                self._task.cancel()
+
+
+    def publish(self, data: bytes, with_audio: bool) -> None:
+        """
+        多重化済みの TS を対応する出力の購読者へ配る。
+
+        Args:
+            data (bytes): MPEG-TS チャンク
+            with_audio (bool): 音声トラックを含む HLS 用の出力か
+
+        Returns:
+            None
+        """
+
+        clients = self._clients[with_audio]
+        for client in tuple(clients):
+            # 遅い接続は切り離し、TS の途中だけを捨てたり合成器を待たせたりしない
+            if client.full():
+                client.get_nowait()
+                client.put_nowait(None)
+                clients.discard(client)
+            else:
+                client.put_nowait(data)
+        self.stopIfUnused()
 
 
     @classmethod
@@ -278,7 +323,7 @@ class LiveMosaicStream:
         try:
             qsv_device = self.getQSVDevice()
             if qsv_device is not None:
-                if await self.runCompositor(qsv_device):
+                if await self.runCompositor(qsv_device) or self._stopping:
                     return
                 logging.warning(f'[{self._owner_id}] QSV mosaic startup failed. Falling back to software.')
             await self.runCompositor(None)
@@ -300,10 +345,11 @@ class LiveMosaicStream:
         if not task.cancelled() and (error := task.exception()) is not None:
             logging.error(f'[{self._owner_id}] Mosaic stream failed:', exc_info=error)
         # キューが一杯でも終了を通知し、他のクライアントや配信終了を妨げない
-        for client in self._clients:
-            if client.full():
-                client.get_nowait()
-            client.put_nowait(None)
+        for clients in self._clients.values():
+            for client in clients:
+                if client.full():
+                    client.get_nowait()
+                client.put_nowait(None)
         self._instances.pop(self._key, None)
 
 
@@ -348,7 +394,7 @@ class LiveMosaicStream:
         servers: list[asyncio.Server] = []
         feeders: list[asyncio.Task[None]] = []
         decoders: list[asyncio.Task[None]] = []
-        audio_tracks = [LiveMosaicAudio() for _ in self._channels] if self._key[2] else []
+        audio_tracks = [LiveMosaicAudio() for _ in self._channels]
         process: asyncio.subprocess.Process | None = None
         started = False
         try:
@@ -390,7 +436,7 @@ class LiveMosaicStream:
                     filters.append(f'[{index}:v]format=yuv420p[v{index}]')
                     layout.append(f'{tile.x}_{tile.y}')
 
-            # 局別の PCM を同じ合成器に入れ、1本の TS に映像・AAC トラックを多重化する
+            # 局別の PCM を同じ合成器に入れる。HLS 購読がない間は無音を供給する
             for index, audio in enumerate(audio_tracks):
                 def ConnectAudio(
                     _reader: asyncio.StreamReader, writer: asyncio.StreamWriter,
@@ -416,12 +462,9 @@ class LiveMosaicStream:
             stack_filter = 'xstack_qsv' if qsv_device is not None else 'xstack'
             filters.append(f'{labels}{stack_filter}=inputs={len(self._tiles)}:layout={"|".join(layout)}:fill=black[out]')
             options += ['-filter_complex', ';'.join(filters), '-map', '[out]', '-g', '30', '-bf', '0']
-            if audio_tracks:
-                for index in range(len(audio_tracks)):
-                    options += ['-map', f'{len(self._tiles) + index}:a:0']
-                options += ['-c:a', 'aac', '-b:a', '96k', '-max_interleave_delta', '250000']
-            else:
-                options += ['-an']
+            for index in range(len(audio_tracks)):
+                options += ['-map', f'{len(self._tiles) + index}:a:0']
+            options += ['-c:a', 'aac', '-b:a', '96k', '-max_interleave_delta', '250000']
             if qsv_device is not None:
                 # FFmpeg 7.1 は出力の -color_range / -colorspace をフィルターの形式制約にも使う
                 # QSV フレームにソフトウェアの auto_scale が挿入されないよう、色情報はエンコード後に SPS へ設定する
@@ -434,9 +477,35 @@ class LiveMosaicStream:
                     '-c:v', 'libx264', '-preset', 'veryfast', '-tune', 'zerolatency',
                     '-color_range', 'tv', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709',
                 ]
+            options += ['-b:v', self._bitrate, '-maxrate', self._bitrate, '-bufsize', self._bitrate]
+
+            async def ReadAudioOutput(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+                # HLS 購読がなくても tee の出力を読み続け、映像のみの配信をブロックしない
+                try:
+                    while True:
+                        data = await reader.readexactly(self.OUTPUT_CHUNK_BYTES)
+                        self.publish(data, with_audio=True)
+                except (asyncio.IncompleteReadError, OSError):
+                    pass
+                finally:
+                    writer.transport.abort()
+
+            def ConnectAudioOutput(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+                connection_id = len(self._tiles) + len(audio_tracks)
+                if connection_id in connected_tiles:
+                    writer.transport.abort()
+                    return
+                connected_tiles.add(connection_id)
+                feeders.append(asyncio.create_task(ReadAudioOutput(reader, writer)))
+
+            audio_output = await asyncio.start_server(ConnectAudioOutput, '127.0.0.1', 0)
+            servers.append(audio_output)
+            audio_port = int(audio_output.sockets[0].getsockname()[1])
+            # 映像を一度だけエンコードし、tee で無音の公開 MPEG-TS と HLS 用の TS を作る
             options += [
-                '-b:v', self._bitrate, '-maxrate', self._bitrate, '-bufsize', self._bitrate,
-                '-flush_packets', '1', '-f', 'mpegts', 'pipe:1',
+                '-f', 'tee',
+                '[select=v:f=mpegts:flush_packets=1]pipe:1|'
+                f'[f=mpegts:flush_packets=1:max_interleave_delta=250000]tcp://127.0.0.1:{audio_port}',
             ]
 
             process = await StartFFmpeg(options, log_stderr=True)
@@ -451,32 +520,27 @@ class LiveMosaicStream:
 
             feeders.append(asyncio.create_task(ReadErrors()))
             # 最初は黒のまま合成器を起動し、デバイスの初期化に失敗した時にチューナーを二重取得しない
-            first_data = await asyncio.wait_for(process.stdout.readexactly(self.OUTPUT_CHUNK_BYTES), timeout=12)
+            async with asyncio.timeout(12):
+                data = await process.stdout.readexactly(self.OUTPUT_CHUNK_BYTES)
             started = True
             use_mirakurun = UsesMirakurunLiveInput()
             for index, channel in enumerate(self._channels):
-                audio = audio_tracks[index] if audio_tracks else None
-                decoders.append(asyncio.create_task(self.decodeTile(channel, self._tiles[index], use_mirakurun, qsv_device, audio)))
+                decoders.append(asyncio.create_task(
+                    self.decodeTile(channel, self._tiles[index], use_mirakurun, qsv_device, audio_tracks[index])
+                ))
 
             logging.info(f'[{self._owner_id}] {len(self._channels)}-channel {self._key[0]} mosaic started ({stack_filter}).')
-            data = first_data
-            while True:
-                for client in tuple(self._clients):
-                    # 遅い接続は切り離し、TS の途中だけを捨てたり合成器を待たせたりしない
-                    if client.full():
-                        client.get_nowait()
-                        client.put_nowait(None)
-                        self._clients.discard(client)
-                    else:
-                        client.put_nowait(data)
-                if not self._clients:
+            while not self._stopping:
+                self.publish(data, with_audio=False)
+                if self._stopping:
                     break
-                data = await asyncio.wait_for(process.stdout.readexactly(self.OUTPUT_CHUNK_BYTES), timeout=12)
+                async with asyncio.timeout(12):
+                    data = await process.stdout.readexactly(self.OUTPUT_CHUNK_BYTES)
         except (asyncio.IncompleteReadError, TimeoutError, OSError) as error:
             logging.warning(f'[{self._owner_id}] Mosaic output stopped: {error}')
         finally:
             # 新規接続を止め、プロセスと各局のチューナーを回収する
-            self._stopping = self._stopping or not self._clients or started
+            self._stopping = self._stopping or not any(self._clients.values()) or started
             for server in servers:
                 server.close()
             for task in (*feeders, *decoders):
@@ -608,7 +672,7 @@ class LiveMosaicStream:
                             while True:
                                 async with asyncio.timeout(15):
                                     chunk = await reader.readexactly(self.TS_CHUNK_BYTES)
-                                if audio is not None:
+                                if audio is not None and self._audio_requested.is_set():
                                     audio.writeTS(chunk)
                                 stdin.write(chunk)
                                 await stdin.drain()
@@ -671,6 +735,8 @@ class LiveMosaicStream:
 
         # 音声が含まれない局・受信エラーの局でも映像デコーダーは継続する
         while True:
+            # MPEG-TS だけが視聴されている間は、局別の音声デコーダーを起動しない
+            await self._audio_requested.wait()
             queue = audio.openInput()
             process: asyncio.subprocess.Process | None = None
             try:
