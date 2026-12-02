@@ -238,8 +238,7 @@ async def ChannelsAPI():
         # サブチャンネル & 現在の番組情報が存在しないなら、表示フラグを False に設定
         ## 現在放送中のサブチャンネルのみをチャンネルリストに表示するような挙動とする
         ## 一般的にサブチャンネルは常に放送されているわけではないため、放送されていない時にチャンネルリストに表示する必要はない
-        if channel_dict['is_subchannel'] is True and channel_dict['program_present'] is None:
-            channel_dict['is_display'] = False
+        channel_dict['is_display'] = channel.isDisplayable(channel_dict['program_present'] is not None)
 
         # 現在の視聴者数を取得
         channel_dict['viewer_count'] = LiveStream.getViewerCount(channel_dict['display_channel_id'])

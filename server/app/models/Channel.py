@@ -60,13 +60,27 @@ class Channel(TortoiseModel):
 
     @property
     def is_display(self) -> bool:
+        return self.isDisplayable(self.is_watchable and self.is_subchannel and self.program_present is not None)
+
+
+    def isDisplayable(self, has_current_program: bool) -> bool:
+        """
+        現在の番組の有無から、チャンネル一覧や合成配信に表示するかを判定する。
+
+        Args:
+            has_current_program (bool): 現在放送中の番組が登録されているか
+
+        Returns:
+            bool: チャンネルを表示するか
+        """
+
         # is_watchable が False のチャンネルは録画番組に紐付けられているだけで視聴不可なので常に False を返す
         if self.is_watchable is False:
             return False
-        # サブチャンネルでかつ現在の番組情報が両方存在しないなら、表示フラグを False に設定
+        # サブチャンネルで現在の番組情報が存在しないなら、表示フラグを False に設定
         # 現在放送されているサブチャンネルのみをチャンネルリストに表示するような挙動とする
         # 一般的にサブチャンネルは常に放送されているわけではないため、放送されていない時にチャンネルリストに表示する必要はない
-        if self.is_subchannel is True and self.program_present is None:
+        if self.is_subchannel is True and has_current_program is False:
             return False
         return True
 

@@ -1,4 +1,5 @@
 from collections.abc import AsyncGenerator
+from datetime import datetime
 from typing import Annotated
 
 from anyio import CancelScope, create_task_group
@@ -6,7 +7,9 @@ from fastapi import APIRouter, HTTPException, Path, status
 from fastapi.responses import Response, StreamingResponse
 from starlette.types import Receive, Scope, Send
 
+from app.constants import JST
 from app.models.Channel import Channel
+from app.models.Program import Program
 from app.streams.LiveMosaicHLS import LiveMosaicHLS
 from app.streams.LiveMosaicStream import LiveMosaicStream, MosaicQuality
 
@@ -19,7 +22,7 @@ router = APIRouter(
 
 async def GetMosaicChannels() -> list[Channel]:
     """
-    合成画面の配置順で地デジの主サービスを取得する。
+    チャンネル一覧で表示対象となる地デジ局を、合成画面の配置順で取得する。
 
     Args:
         なし
@@ -28,15 +31,29 @@ async def GetMosaicChannels() -> list[Channel]:
         list[Channel]: リモコン番号順の最大9局
     """
 
-    # 放送休止中の主サービスも枠に残し、リモコン番号順で位置が変わらないようにする
+    # 表示対象を判定してから最大局数を適用できるよう、候補の地デジ局を先に取得する
+    now = datetime.now(JST)
     channels = await (
-        Channel.filter(type='GR', is_watchable=True, is_subchannel=False, is_radiochannel=False)
+        Channel.filter(type='GR', is_watchable=True)
         .order_by('remocon_id', 'channel_number', 'display_channel_id')
-        .limit(9)
     )
-    if not channels:
+
+    # サブチャンネルだけ現在の番組があるか調べる。局ごとの問い合わせや番組本文の読み込みは不要
+    subchannel_ids = [channel.id for channel in channels if channel.is_subchannel]
+    on_air_subchannel_ids: set[str] = set()
+    if subchannel_ids:
+        on_air_subchannels = await Program.filter(
+            channel_id__in = subchannel_ids,
+            start_time__lte = now,
+            end_time__gte = now,
+        ).distinct().values_list('channel_id')
+        on_air_subchannel_ids = {channel_id for (channel_id,) in on_air_subchannels}
+
+    # チャンネル一覧と同じ表示条件を使い、3×3 の合成画面に収まる順に局構成を確定する
+    display_channels = [channel for channel in channels if channel.isDisplayable(channel.id in on_air_subchannel_ids)][:9]
+    if not display_channels:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail='No terrestrial TV channels are available')
-    return channels
+    return display_channels
 
 
 class MosaicStreamingResponse(StreamingResponse):
@@ -112,7 +129,7 @@ class MosaicStreamingResponse(StreamingResponse):
     response_class = Response,
     responses = {
         status.HTTP_200_OK: {
-            'description': '地デジの主サービスを3×3に合成した H.264 映像のみのライブ MPEG-TS。',
+            'description': '表示対象の地デジ局を3×3に合成した H.264 映像のみのライブ MPEG-TS。',
             'content': {'video/mp2t': {}},
         },
     },
@@ -121,7 +138,7 @@ async def LiveMosaicMPEGTSStreamAPI(
     quality: Annotated[MosaicQuality, Path(description='合成映像の出力画質。')],
 ) -> StreamingResponse:
     """
-    サーバーで登録されている地デジの主サービスを最大9局合成して配信する。
+    チャンネル一覧で表示対象となる地デジ局を最大9局合成して配信する。
 
     Args:
         quality (MosaicQuality): 合成映像の出力画質

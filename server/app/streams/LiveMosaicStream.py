@@ -170,7 +170,7 @@ class LiveMosaicStream:
 
         Args:
             quality (MosaicQuality): 合成出力の画質
-            channels (list[Channel]): 左上から右下へ配置する地デジの主サービス（1〜9局）
+            channels (list[Channel]): 左上から右下へ配置する表示対象の地デジ局（1〜9局）
 
         Returns:
             None
