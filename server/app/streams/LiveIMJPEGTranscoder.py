@@ -89,9 +89,13 @@ class LiveIMJPEGTranscoder:
             stdout = asyncio.subprocess.PIPE,
             stderr = asyncio.subprocess.PIPE,
         )
-        assert process.stdin is not None
-        assert process.stdout is not None
-        assert process.stderr is not None
+        # PIPE を指定した入出力をローカル変数に保持し、内側の非同期関数でも None ではないことを型チェッカーに伝える
+        stdin = process.stdin
+        stdout = process.stdout
+        stderr = process.stderr
+        assert stdin is not None
+        assert stdout is not None
+        assert stderr is not None
 
         async def Writer() -> None:
             """Queue の MPEG-TS を FFmpeg の標準入力へ継続的に書き込む。"""
@@ -101,12 +105,12 @@ class LiveIMJPEGTranscoder:
                     stream_data = await self._mpegts_queue.get()
                     if stream_data is None:
                         break
-                    process.stdin.write(stream_data)
-                    await process.stdin.drain()
+                    stdin.write(stream_data)
+                    await stdin.drain()
             except (BrokenPipeError, ConnectionResetError):
                 pass
             finally:
-                process.stdin.close()
+                stdin.close()
 
         async def Reader() -> None:
             """FFmpeg の標準出力を JPEG の SOI・EOI 境界で分割して配信する。"""
@@ -114,7 +118,7 @@ class LiveIMJPEGTranscoder:
             # image2pipe は可変長 JPEG を連結して出力するため、チャンク境界を信用せず JPEG マーカーで切り出す
             buffer = bytearray()
             while True:
-                chunk = await process.stdout.read(65536)
+                chunk = await stdout.read(65536)
                 if chunk == b'':
                     break
                 buffer.extend(chunk)
@@ -147,7 +151,7 @@ class LiveIMJPEGTranscoder:
             # 変換器は長時間動作するため、ログ全体ではなく異常終了時の調査に必要な末尾 64KB だけを保持する
             stderr_tail = bytearray()
             while True:
-                stderr_chunk = await process.stderr.read(4096)
+                stderr_chunk = await stderr.read(4096)
                 if stderr_chunk == b'':
                     break
                 stderr_tail.extend(stderr_chunk)
