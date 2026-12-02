@@ -54,9 +54,9 @@ async function updateProgramInfo(signal: AbortSignal): Promise<void> {
         const data: ILiveChannelsList = await response.json();
         if (signal.aborted) return;
 
-        // 合成 API と同じ条件・順序で地デジの主サービスを選ぶ。休止中でも枠は詰めない
-        const terrestrial = data.GR.filter(channel => channel.is_watchable && !channel.is_subchannel && !channel.is_radiochannel);
+        // 再生開始時は合成 API と同じ条件・順序で表示対象の地デジ局を選ぶ
         if (!channels.hasChildNodes()) {
+            const terrestrial = data.GR.filter(channel => channel.is_display);
             terrestrial.sort((a, b) => a.remocon_id - b.remocon_id ||
                 a.channel_number.localeCompare(b.channel_number) || a.display_channel_id.localeCompare(b.display_channel_id));
             for (const channel of terrestrial.slice(0, 9)) {
@@ -96,7 +96,7 @@ async function updateProgramInfo(signal: AbortSignal): Promise<void> {
         }
 
         // 合成配信中は枠の位置が固定なので、局 ID ごとに番組名と放送時刻を更新する
-        const byId = new Map(terrestrial.map(channel => [channel.id, channel]));
+        const byId = new Map(data.GR.map(channel => [channel.id, channel]));
         for (const tile of channels.querySelectorAll<HTMLElement>('.channel')) {
             const programTitle = tile.querySelector<HTMLElement>('.channel__program-title')!;
             const programTime = tile.querySelector<HTMLElement>('.channel__program-time')!;
@@ -140,6 +140,12 @@ function showPlaybackError(): void {
 }
 
 function startPlayback(): void {
+    // 配信への接続ごとに局構成を取り直す。R キーでの再接続にも新しい局構成を反映する
+    channelUpdates?.abort();
+    channels.replaceChildren();
+    channelUpdates = new AbortController();
+    void updateProgramInfo(channelUpdates.signal);
+
     if (mpegts.getFeatureList().mseLivePlayback !== true) {
         status.textContent = 'このブラウザーは MPEG-TS ライブ再生に対応していません。';
         status.hidden = false;
@@ -280,9 +286,6 @@ video.addEventListener('playing', () => { status.hidden = true; });
 
 window.addEventListener('pageshow', () => {
     // 戻る・進むで復元された場合も、配信と番組情報を取り直す
-    channels.replaceChildren();
-    channelUpdates = new AbortController();
-    void updateProgramInfo(channelUpdates.signal);
     startPlayback();
     showUI();
 });
