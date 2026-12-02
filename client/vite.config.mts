@@ -27,6 +27,7 @@ export default defineConfig({
                 top: resolve(__dirname, 'index.html'),
                 wholech: resolve(__dirname, 'wholech/index.html'),
                 wholechLight: resolve(__dirname, 'wholech-light/index.html'),
+                wholechSimple: resolve(__dirname, 'wholech-simple/index.html'),
             },
             output: {
                 assetFileNames: (assetInfo) => {

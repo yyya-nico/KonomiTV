@@ -50,6 +50,7 @@
         "src/**/*.vue",
         "wholech/**/*.ts",
         "wholech-light/**/*.ts",
+        "wholech-simple/**/*.ts",
     ],
     "exclude": [
         "node_modules",

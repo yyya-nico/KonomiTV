@@ -1,0 +1,101 @@
+body {
+    display: grid;
+    place-items: center;
+    height: 100dvh;
+    margin: 0;
+    overflow: hidden;
+    font-family: system-ui, sans-serif;
+    color: #fff;
+    background: #000;
+}
+
+#mosaic {
+    position: relative;
+    // 縦画面・横画面ともに、画面に収まる最大の 16:9 で合成映像と番組情報を重ねる
+    width: min(100vw, calc(100dvh * 16 / 9));
+    aspect-ratio: 16 / 9;
+}
+
+#video,
+#channels {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+}
+
+#video {
+    object-fit: contain;
+}
+
+#channels:not([hidden]) {
+    display: grid;
+    grid-template: repeat(3, minmax(0, 1fr)) / repeat(3, minmax(0, 1fr));
+}
+
+.channel {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    justify-content: space-between;
+    min-width: 0;
+    font-size: clamp(10px, min(2vw, 3.56dvh), 18px);
+    line-height: 1.25;
+
+    &__name,
+    &__program {
+        box-sizing: border-box;
+        max-width: 100%;
+        overflow: hidden;
+        padding: 1px 4px;
+        background: rgb(0 0 0 / 72%);
+    }
+
+    &__name {
+        white-space: nowrap;
+        text-overflow: ellipsis;
+    }
+
+    &__program {
+        display: -webkit-box;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 2;
+        width: 100%;
+        overflow-wrap: anywhere;
+    }
+}
+
+#status {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: max-content;
+    max-width: 85%;
+    margin: 0;
+    padding: 8px;
+    transform: translate(-50%, -50%);
+    text-align: center;
+    background: rgb(0 0 0 / 80%);
+}
+
+#controls {
+    position: fixed;
+    right: max(8px, env(safe-area-inset-right));
+    bottom: max(8px, env(safe-area-inset-bottom));
+    display: flex;
+    gap: 4px;
+
+    button {
+        min-height: 40px;
+        padding: 0 10px;
+        border: 1px solid #666;
+        border-radius: 4px;
+        color: inherit;
+        background: rgb(0 0 0 / 80%);
+        cursor: pointer;
+
+        &[aria-pressed='true'] {
+            background: #444;
+        }
+    }
+}

@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <title>全てのチャンネルを視聴(簡易版) | KonomiTV</title>
+    <script type="module" src="./script.ts"></script>
+</head>
+<body>
+    <main id="mosaic">
+        <video id="video" autoplay muted playsinline aria-label="地デジの合成映像"></video>
+        <div id="channels"></div>
+        <p id="status" role="status">配信を読み込んでいます…</p>
+    </main>
+    <div id="controls">
+        <button type="button" id="show-info" aria-controls="channels" aria-pressed="true" title="局名・番組名の表示を切り替える">画面表示</button>
+        <button type="button" id="fullscreen" aria-pressed="false">全画面表示</button>
+    </div>
+</body>
+</html>
