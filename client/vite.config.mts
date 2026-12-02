@@ -150,6 +150,18 @@ export default defineConfig({
                             }
                         ]
                     },
+                    {
+                        name: 'まるごとch(簡易版)',
+                        description: '地上波放送をまるごと視聴',
+                        url: 'wholech-simple/',
+                        icons: [
+                            {
+                                src: '/assets/images/icons/wholech.png',
+                                sizes: '192x192',
+                                type: 'image/png',
+                            }
+                        ]
+                    },
                 ]
             },
             // Workbox の設定
