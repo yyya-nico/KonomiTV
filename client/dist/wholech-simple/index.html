@@ -4,10 +4,12 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <title>全てのチャンネルを視聴(簡易版) | KonomiTV</title>
-  <script type="module" crossorigin src="/assets/wholechSimple-DcM460OK.js"></script>
+    <link href="https://fonts.googleapis.com/icon?family=Material+Icons" rel="stylesheet">
+  <script type="module" crossorigin src="/assets/wholechSimple-Dvuym1L_.js"></script>
   <link rel="modulepreload" crossorigin href="/assets/SnackbarsStore-CTQASoNK.js">
   <link rel="modulepreload" crossorigin href="/assets/mpegts-DgTFbt7z.js">
-  <link rel="stylesheet" crossorigin href="/assets/wholechSimple.D-csJqlg.css">
+  <link rel="modulepreload" crossorigin href="/assets/WholechFocus-BDkhYION.js">
+  <link rel="stylesheet" crossorigin href="/assets/wholechSimple.biJNlf6o.css">
 <link rel="manifest" href="/manifest.webmanifest"></head>
 <body>
     <main id="mosaic">
@@ -16,8 +18,10 @@
         <p id="status" role="status">配信を読み込んでいます…</p>
     </main>
     <div id="controls">
-        <button type="button" id="show-info" aria-controls="channels" aria-pressed="true" title="局名・番組名の表示を切り替える">画面表示</button>
-        <button type="button" id="fullscreen" aria-pressed="false">全画面表示</button>
+        <button type="button" id="show-info" aria-label="画面表示" aria-controls="channels" aria-pressed="true"
+            aria-keyshortcuts="D" title="画面表示(D)"><i class="material-icons" aria-hidden="true">info</i></button>
+        <button type="button" id="fullscreen" aria-label="全画面表示" aria-pressed="false"
+            aria-keyshortcuts="F" title="全画面表示(F)"><i class="material-icons" aria-hidden="true">fullscreen</i></button>
     </div>
 </body>
 </html>
