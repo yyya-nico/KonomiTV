@@ -2,9 +2,10 @@ from __future__ import annotations
 
 import asyncio
 import sys
+from collections import deque
 from collections.abc import AsyncGenerator
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import ClassVar, Literal
 from uuid import uuid4
@@ -20,15 +21,81 @@ from app.streams.LiveTSInput import OpenMosaicTSInput, UsesMirakurunLiveInput
 MosaicQuality = Literal['720p', '1080p']
 MosaicClient = asyncio.Queue[bytes | None]
 
+# TS の到着やデコーダー出力には短い偏りがあるため、約270ms分そろえてから順番に表示する
+TILE_BUFFER_START_FRAMES = 8
+TILE_BUFFER_MAX_FRAMES = 16
+
 
 @dataclass
 class MosaicTile:
-    """ 合成器へ供給する枠の位置と、最後にデコードしたフレームを保持する。 """
+    """ 合成器へ供給する枠の位置と、再生待ちのフレームを保持する。 """
 
     x: int
     y: int
-    frame: bytes | None = None
+    frames: deque[bytes] = field(default_factory=lambda: deque(maxlen=TILE_BUFFER_MAX_FRAMES))
+    last_frame: bytes | None = None
     updated_at: float = 0.0
+    repeated_frames: int = 0
+    dropped_frames: int = 0
+
+    def pushFrame(self, frame: bytes, now: float) -> None:
+        """
+        デコーダーが生成したフレームを出力順にキューへ積む。
+
+        Args:
+            frame (bytes): NV12 フレーム
+            now (float): 単調増加時計でのデコード時刻
+
+        Returns:
+            None
+        """
+
+        # 遅延が積み上がらないよう、バッファが一杯の場合は最古のフレームから落とす
+        if len(self.frames) == TILE_BUFFER_MAX_FRAMES:
+            self.dropped_frames += 1
+        self.frames.append(frame)
+        self.updated_at = now
+
+    def nextFrame(self, now: float, timeout: float) -> bytes | None:
+        """
+        一定周期で描画する次のフレームを取り出す。
+
+        Args:
+            now (float): 単調増加時計での読み出し時刻
+            timeout (float): 映像を保持できる最終デコードからの秒数
+
+        Returns:
+            bytes | None: 描画するフレーム。黒枠を表示する場合は None
+        """
+
+        # 放送休止・入力断では待機キューに残った古い映像も表示しない
+        if now - self.updated_at > timeout:
+            self.resetFrames()
+            return None
+
+        # 初回・復旧時にだけ先読みし、再生中の短い入力揺れには最後のフレームを使う
+        if self.last_frame is None and len(self.frames) < TILE_BUFFER_START_FRAMES:
+            return None
+        if self.frames:
+            self.last_frame = self.frames.popleft()
+        else:
+            self.repeated_frames += 1
+        return self.last_frame
+
+    def resetFrames(self) -> None:
+        """
+        受信を再開した際に古い映像を出さないようにする。
+
+        Args:
+            なし
+
+        Returns:
+            None
+        """
+
+        self.frames.clear()
+        self.last_frame = None
+        self.updated_at = 0.0
 
 
 async def StopFFmpeg(process: asyncio.subprocess.Process) -> None:
@@ -263,7 +330,7 @@ class LiveMosaicStream:
                         writer.transport.abort()
                         return
                     connected_tiles.add(index)
-                    feeders.append(asyncio.create_task(self.feedTile(tile, writer)))
+                    feeders.append(asyncio.create_task(self.feedTile(tile, index, writer)))
 
                 server = await asyncio.start_server(ConnectTile, '127.0.0.1', 0)
                 servers.append(server)
@@ -346,12 +413,13 @@ class LiveMosaicStream:
         return started
 
 
-    async def feedTile(self, tile: MosaicTile, writer: asyncio.StreamWriter) -> None:
+    async def feedTile(self, tile: MosaicTile, index: int, writer: asyncio.StreamWriter) -> None:
         """
         受信済みフレームまたは黒画面を、他の入力と独立した周期で合成器へ渡す。
 
         Args:
             tile (MosaicTile): 読み出す枠
+            index (int): 枠のインデックス
             writer (asyncio.StreamWriter): FFmpeg 入力へのループバック TCP 接続
 
         Returns:
@@ -360,12 +428,25 @@ class LiveMosaicStream:
 
         loop = asyncio.get_running_loop()
         next_frame_at = loop.time()
+        report_at = next_frame_at + 15
         try:
             while True:
                 # デコーダーがチューナー取得や復旧を待っている間も、合成器には毎フレーム入力を供給する
-                frame = tile.frame if loop.time() - tile.updated_at <= self.FRAME_TIMEOUT else None
+                now = loop.time()
+                frame = tile.nextFrame(now, self.FRAME_TIMEOUT)
                 writer.write(frame if frame is not None else self._black_frame)
                 await writer.drain()
+                # 継続する引っ掛かりを判別できるよう、先読み枯渇と溢れを局単位で記録する
+                if now >= report_at:
+                    if tile.repeated_frames >= 10 or tile.dropped_frames >= 10:
+                        channel = self._channels[index]
+                        logging.warning(
+                            f'[{self._owner_id}-{channel.display_channel_id}] Mosaic tile in last 15 s: '
+                            f'{tile.repeated_frames} repeated, {tile.dropped_frames} dropped frames.'
+                        )
+                    tile.repeated_frames = 0
+                    tile.dropped_frames = 0
+                    report_at = now + 15
                 next_frame_at = max(next_frame_at + self.FRAME_INTERVAL, loop.time())
                 await asyncio.sleep(max(0, next_frame_at - loop.time()))
         except OSError:
@@ -420,6 +501,8 @@ class LiveMosaicStream:
                     process = await asyncio.create_subprocess_exec(
                         LIBRARY_PATH['FFmpeg'], *options,
                         stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+                        # NV12 の1フレームを読み切る前に stdout の読み取り停止・再開を繰り返さないようにする
+                        limit=len(self._black_frame),
                     )
                     assert process.stdin is not None
                     assert process.stdout is not None
@@ -429,7 +512,8 @@ class LiveMosaicStream:
                         # TS の読み取りとデコード済みフレームの読み取りを並行して進める
                         try:
                             while True:
-                                chunk = await asyncio.wait_for(reader.readexactly(self.TS_CHUNK_BYTES), timeout=15)
+                                async with asyncio.timeout(15):
+                                    chunk = await reader.readexactly(self.TS_CHUNK_BYTES)
                                 stdin.write(chunk)
                                 await stdin.drain()
                         except (aiohttp.ClientError, asyncio.IncompleteReadError, OSError):
@@ -441,8 +525,9 @@ class LiveMosaicStream:
                     try:
                         while True:
                             timeout = 5 if decoded_frame else 15
-                            tile.frame = await asyncio.wait_for(process.stdout.readexactly(len(self._black_frame)), timeout=timeout)
-                            tile.updated_at = asyncio.get_running_loop().time()
+                            async with asyncio.timeout(timeout):
+                                frame = await process.stdout.readexactly(len(self._black_frame))
+                            tile.pushFrame(frame, asyncio.get_running_loop().time())
                             decoded_frame = True
                     finally:
                         # 受信リーダーが閉じられる前に読み取りタスクを停止する
@@ -451,9 +536,11 @@ class LiveMosaicStream:
             except (aiohttp.ClientError, asyncio.IncompleteReadError, OSError) as error:
                 # デコーダー起動後に入力を処理できなかった場合、この局だけソフトウェア経路を試す
                 retry_without_qsv = qsv_device is not None and process is not None and not decoded_frame
+                if retry_without_qsv:
+                    logging.warning(f'[{channel_owner_id}] QSV tile decoder failed. Falling back to software: {type(error).__name__}.')
                 logging.debug(f'[{channel_owner_id}] Tile input stopped: {error}')
             finally:
-                tile.frame = None
+                tile.resetFrames()
                 if process is not None:
                     await StopFFmpeg(process)
 
