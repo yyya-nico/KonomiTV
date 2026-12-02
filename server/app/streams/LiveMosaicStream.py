@@ -376,7 +376,8 @@ class LiveMosaicStream:
                 ]
                 # xstack_qsv には同じデバイスにアップロードした NV12 を渡す
                 if qsv_device is not None:
-                    filters.append(f'[{index}:v]hwupload=extra_hw_frames=16[v{index}]')
+                    # 複数入力の同期と QSV の非同期処理で参照中のサーフェスが重なるため、固定プールに余裕を持たせる
+                    filters.append(f'[{index}:v]hwupload=extra_hw_frames=64[v{index}]')
                     layout.append(f'{tile.x}_{tile.y}_{self._width}x{self._height}')
                 else:
                     filters.append(f'[{index}:v]format=yuv420p[v{index}]')
@@ -539,6 +540,8 @@ class LiveMosaicStream:
                     options += [
                         '-threads', '2', '-f', 'mpegts', '-analyzeduration', '1000000', '-i', 'pipe:0',
                         '-map', video_stream, '-an', '-vf', video_filter, '-c:v', 'rawvideo', '-threads:v', '1',
+                        # フィルターでレート調整済み。rawvideo 出力で PTS の間隔を埋めるための複製を行わない
+                        '-fps_mode', 'passthrough',
                         '-pix_fmt', 'nv12', '-flush_packets', '1', '-f', 'rawvideo', 'pipe:1',
                     ]
                     process = await StartFFmpeg(
