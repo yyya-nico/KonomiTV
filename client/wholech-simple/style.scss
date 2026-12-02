@@ -35,30 +35,50 @@ body {
 #channels {
     display: grid;
     grid-template: repeat(3, minmax(0, 1fr)) / repeat(3, minmax(0, 1fr));
-    transition:
-        opacity 0.3s,
-        visibility 0.3s;
 
-    &.channels--hidden {
+    &.channels--hidden :is(.channel__station, .channel__program) {
         visibility: hidden;
         opacity: 0;
     }
 }
 
 .channel {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    justify-content: space-between;
+    position: relative;
     min-width: 0;
     font-size: clamp(10px, min(2vw, 3.56dvh), 18px);
     line-height: 1.25;
+    cursor: pointer;
+
+    &:focus {
+        z-index: 1;
+        outline: 3px solid var(--accent-color);
+        outline-offset: -3px;
+        --program-title-height: var(--expanded-title-height, 1lh);
+        --program-time-height: 1lh;
+    }
+
+    @media (hover: hover) {
+        &:hover {
+            z-index: 1;
+            --program-title-height: var(--expanded-title-height, 1lh);
+            --program-time-height: 1lh;
+        }
+    }
+
+    &__station,
+    &__program {
+        transition:
+            opacity 0.3s,
+            visibility 0.3s;
+    }
 
     &__station {
+        position: absolute;
+        top: 2px;
+        left: 2px;
         display: flex;
         align-items: center;
         gap: 2px;
-        margin: 2px 0 0 2px;
         padding: 1px 2px;
         border-radius: 4px;
         background: #00000099;
@@ -73,15 +93,29 @@ body {
     }
 
     &__program {
-        display: -webkit-box;
-        -webkit-box-orient: vertical;
-        -webkit-line-clamp: 2;
-        box-sizing: border-box;
-        width: 100%;
+        position: absolute;
+        inset: auto 0 0;
         padding: 0 2px;
+        background: rgb(0 0 0 / 50%);
+    }
+
+    &__program-title {
+        display: block;
+        max-height: var(--program-title-height, 1lh);
         overflow: hidden;
         overflow-wrap: anywhere;
-        background: rgb(0 0 0 / 50%);
+        transition: max-height 0.5s;
+    }
+
+    &__program-time {
+        display: block;
+        max-height: var(--program-time-height, 0px);
+        overflow: hidden;
+        font-size: clamp(10px, 0.85em, 13px);
+        font-variant-numeric: tabular-nums;
+        text-align: right;
+        white-space: nowrap;
+        transition: max-height 0.5s;
     }
 }
 
@@ -106,11 +140,21 @@ body {
     border-radius: 3px;
     background: rgb(0 0 0 / 60%);
     user-select: none;
+    transition:
+        opacity 0.3s,
+        visibility 0.3s;
 
+    // キーボード操作中のコントロールは、非表示タイマーが切れても見える状態を保つ
+    .hide-ui &:not(:focus-within) {
+        visibility: hidden;
+        opacity: 0;
+    }
+
+    a,
     button {
         display: grid;
         place-items: center;
-        width: 40px;
+        min-width: 40px;
         height: 40px;
         padding: 0;
         overflow: hidden;
@@ -137,10 +181,20 @@ body {
             color: var(--accent-color);
         }
     }
+
+    a {
+        padding: 0 6px;
+        text-decoration: none;
+    }
 }
 
 @media (prefers-reduced-motion: reduce) {
-    #channels,
+    .channel__station,
+    .channel__program,
+    .channel__program-title,
+    .channel__program-time,
+    #controls,
+    #controls a,
     #controls button {
         transition-duration: 0s;
     }

@@ -4,7 +4,7 @@ import mpegts from 'mpegts.js';
 
 import type { ILiveChannelsList } from '@/services/Channels';
 
-import Utils from '@/utils/Utils';
+import Utils, { dayjs } from '@/utils';
 import { MoveWholechFocus } from '@/utils/WholechFocus';
 
 
@@ -15,10 +15,37 @@ const status = document.querySelector<HTMLParagraphElement>('#status')!;
 const showInfoButton = document.querySelector<HTMLButtonElement>('#show-info')!;
 const fullscreenButton = document.querySelector<HTMLButtonElement>('#fullscreen')!;
 const fullscreenIcon = fullscreenButton.querySelector<HTMLElement>('.material-icons')!;
+const UI_HIDE_MS = 3000;
 
 // ページを離れたときに、合成配信の HTTP 接続と番組情報の取得を終了する
 let player: mpegts.Player | null = null;
 let channelUpdates: AbortController | null = null;
+
+// 既存版と同じく、操作部と番組情報を別々のタイミングで隠す
+let controlsHideTimer: number | undefined;
+let overviewHideTimer: number | undefined;
+
+function showUI(): void {
+    window.clearTimeout(controlsHideTimer);
+    window.clearTimeout(overviewHideTimer);
+    document.body.classList.remove('hide-ui');
+    channels.classList.remove('channels--hidden');
+    controlsHideTimer = window.setTimeout(() => document.body.classList.add('hide-ui'), UI_HIDE_MS);
+
+    // 常に表示が有効なときは、操作部だけを自動で隠す
+    if (showInfoButton.getAttribute('aria-pressed') !== 'true') {
+        overviewHideTimer = window.setTimeout(() => channels.classList.add('channels--hidden'), UI_HIDE_MS * 2);
+    }
+}
+
+function resizeProgramTitles(): void {
+    // フォーカスとホバーのどちらでも全文まで展開できるよう、折り返し後の高さを求めておく
+    const titles = Array.from(channels.querySelectorAll<HTMLElement>('.channel__program-title'));
+    const heights = titles.map(title => title.scrollHeight);
+    titles.forEach((title, index) => {
+        title.closest<HTMLElement>('.chframe')?.style.setProperty('--expanded-title-height', `${heights[index]}px`);
+    });
+}
 
 async function updateProgramInfo(signal: AbortSignal): Promise<void> {
     try {
@@ -34,8 +61,11 @@ async function updateProgramInfo(signal: AbortSignal): Promise<void> {
                 a.channel_number.localeCompare(b.channel_number) || a.display_channel_id.localeCompare(b.display_channel_id));
             for (const channel of terrestrial.slice(0, 9)) {
                 const tile = document.createElement('div');
-                tile.className = 'channel';
+                tile.className = 'channel chframe';
                 tile.dataset.channelId = channel.id;
+                tile.dataset.remoconId = String(channel.remocon_id);
+                // 既存版と同じく Tab の入口は1枠にして、そこから方向キーで各枠に移動する
+                tile.tabIndex = channels.hasChildNodes() ? -1 : 0;
 
                 // 他の視聴画面と同じ位置に、リモコン番号と局ロゴをまとめて表示する
                 const station = document.createElement('div');
@@ -51,20 +81,36 @@ async function updateProgramInfo(signal: AbortSignal): Promise<void> {
                 logo.alt = channel.name;
                 station.append(remocon, logo);
 
-                const program = document.createElement('span');
+                const program = document.createElement('div');
                 program.className = 'channel__program';
+
+                const programTitle = document.createElement('span');
+                programTitle.className = 'channel__program-title';
+
+                const programTime = document.createElement('span');
+                programTime.className = 'channel__program-time';
+                program.append(programTitle, programTime);
                 tile.append(station, program);
                 channels.append(tile);
             }
         }
 
-        // 合成配信中は枠の位置が固定なので、局 ID ごとに番組名だけ更新する
+        // 合成配信中は枠の位置が固定なので、局 ID ごとに番組名と放送時刻を更新する
         const byId = new Map(terrestrial.map(channel => [channel.id, channel]));
         for (const tile of channels.querySelectorAll<HTMLElement>('.channel')) {
-            const program = tile.querySelector<HTMLElement>('.channel__program')!;
-            const channel = byId.get(tile.dataset.channelId!);
-            program.textContent = program.title = channel?.program_present?.title || '番組情報なし';
+            const programTitle = tile.querySelector<HTMLElement>('.channel__program-title')!;
+            const programTime = tile.querySelector<HTMLElement>('.channel__program-time')!;
+            const currentProgram = byId.get(tile.dataset.channelId!)?.program_present ?? null;
+            programTitle.textContent = programTitle.title = currentProgram?.title || '番組情報なし';
+
+            // 番組情報がない場合や放送時刻が未定の場合は、該当する時刻を --:-- で示す
+            const hasStartTime = currentProgram !== null && currentProgram.start_time !== '2000-01-01T00:00:00+09:00';
+            const startTime = hasStartTime ? dayjs(currentProgram.start_time).tz('Asia/Tokyo').format('HH:mm') : '--:--';
+            const endTime = hasStartTime && Number.isFinite(currentProgram.duration)
+                ? dayjs(currentProgram.end_time).tz('Asia/Tokyo').format('HH:mm') : '--:--';
+            programTime.textContent = `${startTime} ～ ${endTime}`;
         }
+        resizeProgramTitles();
     } catch (error) {
         // 一時的な取得失敗では直前の表示を保ち、次回の更新を待つ
         if (!signal.aborted) console.error('Failed to load mosaic program info', error);
@@ -81,10 +127,14 @@ async function updateProgramInfo(signal: AbortSignal): Promise<void> {
     }
 }
 
-function showPlaybackError(): void {
-    const failedPlayer = player;
+function stopPlayback(): void {
+    const currentPlayer = player;
     player = null;
-    failedPlayer?.destroy();
+    currentPlayer?.destroy();
+}
+
+function showPlaybackError(): void {
+    stopPlayback();
     status.textContent = '合成配信を再生できませんでした。';
     status.hidden = false;
 }
@@ -114,11 +164,32 @@ function startPlayback(): void {
     }
 }
 
-// 映像に重ねる局と番組の情報を、フェードで表示・非表示にする
+// D はその場で表示を消すスイッチではなく、番組情報を自動で隠すかどうかの設定
 showInfoButton.addEventListener('click', () => {
-    const isHidden = channels.classList.toggle('channels--hidden');
-    channels.setAttribute('aria-hidden', String(isHidden));
-    showInfoButton.setAttribute('aria-pressed', String(!isHidden));
+    const keepShowing = showInfoButton.getAttribute('aria-pressed') !== 'true';
+    showInfoButton.setAttribute('aria-pressed', String(keepShowing));
+    showUI();
+});
+
+window.addEventListener('pointerdown', showUI);
+window.addEventListener('pointermove', showUI);
+window.addEventListener('resize', resizeProgramTitles);
+
+channels.addEventListener('focusin', (event) => {
+    const tile = (event.target as HTMLElement).closest<HTMLElement>('.chframe');
+    if (!tile) return;
+    // ポインターで別の枠をフォーカスした場合も、次回の Tab 移動はその枠から始める
+    const tabStop = channels.querySelector<HTMLElement>('.chframe[tabindex="0"]');
+    if (tabStop && tabStop !== tile) tabStop.tabIndex = -1;
+    tile.tabIndex = 0;
+    showUI();
+});
+
+channels.addEventListener('click', (event) => {
+    const tile = (event.target as HTMLElement).closest<HTMLElement>('.chframe');
+    if (!tile) return;
+    tile.focus();
+    showUI();
 });
 
 fullscreenButton.addEventListener('click', async () => {
@@ -144,11 +215,56 @@ document.addEventListener('fullscreenchange', () => {
 window.addEventListener('keydown', (event) => {
     // IME の変換中や、ブラウザーのショートカットとの組み合わせでは動作させない
     if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
+    showUI();
 
-    // 他の視聴画面と同様に、方向キーでも操作ボタンへフォーカスを移動できるようにする
+    // 他の視聴画面と同様に、方向キーでチャンネル枠と操作ボタンへ移動する
     const key = event.key;
     if (key === 'ArrowUp' || key === 'ArrowRight' || key === 'ArrowDown' || key === 'ArrowLeft') {
         if (!event.shiftKey) MoveWholechFocus(event, key, channels);
+        return;
+    }
+
+    // Enter / Space はマウスのクリックと同様に、フォーカス中の枠の番組情報を表示する
+    const active = document.activeElement;
+    if ((key === 'Enter' || key === ' ') && active instanceof HTMLElement && active.matches('.chframe')) {
+        event.preventDefault();
+        if (!event.repeat) active.click();
+        return;
+    }
+
+    // 合成映像の配置は固定なので、選局キーで対応するチャンネル枠にフォーカスを移す
+    if (/^[0-9]$/.test(key)) {
+        const remoconId = key === '0' ? '10' : key;
+        const tile = channels.querySelector<HTMLElement>(`.chframe[data-remocon-id="${remoconId}"]`);
+        if (!tile) return;
+        event.preventDefault();
+        tile.focus();
+        return;
+    }
+    if (key === 'PageUp' || key === 'PageDown' || key === 'MediaTrackNext' || key === 'MediaTrackPrevious') {
+        const tiles = Array.from(channels.querySelectorAll<HTMLElement>('.chframe'));
+        if (!tiles.length) return;
+        event.preventDefault();
+        const currentIndex = tiles.findIndex(tile => tile === active);
+        const step = key === 'PageUp' || key === 'MediaTrackNext' ? 1 : -1;
+        const next = currentIndex === -1
+            ? tiles.find(tile => tile.tabIndex === 0) ?? tiles[0]
+            : tiles[(currentIndex + step + tiles.length) % tiles.length];
+        next.focus();
+        return;
+    }
+
+    // R の再読み込みは全枠で共有する合成配信に対して行い、Shift+R は読み込みを停止する
+    if (key.toLowerCase() === 'r') {
+        event.preventDefault();
+        if (event.repeat) return;
+        stopPlayback();
+        if (event.shiftKey) {
+            status.textContent = '配信を停止しました。';
+            status.hidden = false;
+        } else {
+            startPlayback();
+        }
         return;
     }
 
@@ -168,10 +284,12 @@ window.addEventListener('pageshow', () => {
     channelUpdates = new AbortController();
     void updateProgramInfo(channelUpdates.signal);
     startPlayback();
+    showUI();
 });
 
 window.addEventListener('pagehide', () => {
+    window.clearTimeout(controlsHideTimer);
+    window.clearTimeout(overviewHideTimer);
     channelUpdates?.abort();
-    player?.destroy();
-    player = null;
+    stopPlayback();
 });
