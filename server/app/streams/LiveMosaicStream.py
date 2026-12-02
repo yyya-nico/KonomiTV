@@ -387,12 +387,19 @@ class LiveMosaicStream:
             filters.append(f'{labels}{stack_filter}=inputs={len(self._tiles)}:layout={"|".join(layout)}:fill=black[out]')
             options += ['-filter_complex', ';'.join(filters), '-map', '[out]', '-an', '-g', '30', '-bf', '0']
             if qsv_device is not None:
-                options += ['-c:v', 'h264_qsv', '-look_ahead', '0']
+                # FFmpeg 7.1 は出力の -color_range / -colorspace をフィルターの形式制約にも使う
+                # QSV フレームにソフトウェアの auto_scale が挿入されないよう、色情報はエンコード後に SPS へ設定する
+                options += [
+                    '-c:v', 'h264_qsv', '-look_ahead', '0',
+                    '-bsf:v', 'h264_metadata=video_full_range_flag=0:colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1',
+                ]
             else:
-                options += ['-c:v', 'libx264', '-preset', 'veryfast', '-tune', 'zerolatency']
+                options += [
+                    '-c:v', 'libx264', '-preset', 'veryfast', '-tune', 'zerolatency',
+                    '-color_range', 'tv', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709',
+                ]
             options += [
                 '-b:v', self._bitrate, '-maxrate', self._bitrate, '-bufsize', self._bitrate,
-                '-color_range', 'tv', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709',
                 '-flush_packets', '1', '-f', 'mpegts', 'pipe:1',
             ]
 
