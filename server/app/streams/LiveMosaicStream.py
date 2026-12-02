@@ -159,6 +159,8 @@ class LiveMosaicStream:
     FRAME_TIMEOUT: ClassVar[float] = 2.0
     TS_CHUNK_BYTES: ClassVar[int] = 188 * 128
     OUTPUT_CHUNK_BYTES: ClassVar[int] = 188 * 16
+    # 合成直後のキーフレームなど、複数の TS チャンクがまとめて届く場合の一時的な待ち行列
+    CLIENT_QUEUE_CHUNKS: ClassVar[int] = 128
     _instances: ClassVar[dict[tuple[MosaicQuality, tuple[str, ...]], LiveMosaicStream]] = {}
 
     def __init__(self, quality: MosaicQuality, channels: list[Channel]) -> None:
@@ -230,7 +232,7 @@ class LiveMosaicStream:
             stream._task = asyncio.create_task(stream.run())
             stream._task.add_done_callback(stream.finish)
 
-        client: MosaicClient = asyncio.Queue(maxsize=32)
+        client: MosaicClient = asyncio.Queue(maxsize=cls.CLIENT_QUEUE_CHUNKS)
         stream._clients[with_audio].add(client)
         if with_audio:
             stream._audio_requested.set()
@@ -263,7 +265,7 @@ class LiveMosaicStream:
                 self._task.cancel()
 
 
-    def publish(self, data: bytes, with_audio: bool) -> None:
+    async def publish(self, data: bytes, with_audio: bool) -> None:
         """
         多重化済みの TS を対応する出力の購読者へ配る。
 
@@ -279,12 +281,18 @@ class LiveMosaicStream:
         for client in tuple(clients):
             # 遅い接続は切り離し、TS の途中だけを捨てたり合成器を待たせたりしない
             if client.full():
+                output = 'HLS input' if with_audio else 'MPEG-TS'
+                logging.warning(f'[{self._owner_id}] Disconnecting a {output} subscriber: output queue is full.')
                 client.get_nowait()
                 client.put_nowait(None)
                 clients.discard(client)
             else:
                 client.put_nowait(data)
         self.stopIfUnused()
+        # readexactly() はパイプに大量の出力があると中断せずに連続で返る。
+        # HTTP 送信や HLS 多重化がキューを消費する機会を確保してから、次のチャンクを配る。
+        if clients:
+            await asyncio.sleep(0)
 
 
     @classmethod
@@ -484,7 +492,7 @@ class LiveMosaicStream:
                 try:
                     while True:
                         data = await reader.readexactly(self.OUTPUT_CHUNK_BYTES)
-                        self.publish(data, with_audio=True)
+                        await self.publish(data, with_audio=True)
                 except (asyncio.IncompleteReadError, OSError):
                     pass
                 finally:
@@ -531,7 +539,7 @@ class LiveMosaicStream:
 
             logging.info(f'[{self._owner_id}] {len(self._channels)}-channel {self._key[0]} mosaic started ({stack_filter}).')
             while not self._stopping:
-                self.publish(data, with_audio=False)
+                await self.publish(data, with_audio=False)
                 if self._stopping:
                     break
                 async with asyncio.timeout(12):
