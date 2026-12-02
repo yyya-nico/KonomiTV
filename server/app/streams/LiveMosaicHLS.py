@@ -161,8 +161,11 @@ class LiveMosaicHLS:
             )
             args = [
                 '-nostdin', '-hide_banner', '-loglevel', 'error',
-                '-f', 'mpegts', '-analyzeduration', '1000000', '-i', 'pipe:0',
+                # セグメントのファイル書き出し中も input thread が TS を読み進められるようにする
+                '-thread_queue_size', '512', '-f', 'mpegts', '-analyzeduration', '1000000', '-i', 'pipe:0',
                 '-map', '0:v:0', '-map', '0:a', '-c', 'copy', '-bsf:a', 'aac_adtstoasc',
+                # 局別音声の1トラックが遅れたときも、他のトラックを長時間待たせない
+                '-max_interleave_delta', '500000',
                 '-var_stream_map', ' '.join(streams),
                 '-hls_time', '2', '-hls_list_size', '6', '-hls_delete_threshold', '3',
                 '-hls_segment_type', 'fmp4', '-hls_fmp4_init_filename', 'init_%v.mp4',
@@ -177,10 +180,18 @@ class LiveMosaicHLS:
             async def WriteTS(stream: AsyncGenerator[bytes, None]) -> None:
                 # HLS が終了したら合成ストリームも購読解除する
                 async with aclosing(stream):
+                    loop = asyncio.get_running_loop()
                     try:
                         async for chunk in stream:
                             stdin.write(chunk)
-                            await stdin.drain()
+                            started_at = loop.time()
+                            async with asyncio.timeout(6):
+                                await stdin.drain()
+                            elapsed = loop.time() - started_at
+                            if elapsed >= 0.5:
+                                logging.warning(f'[Mosaic-HLS-{self.session_id}] Packager input stalled for {elapsed:.2f} seconds.')
+                    except TimeoutError:
+                        logging.warning(f'[Mosaic-HLS-{self.session_id}] Packager did not read input for 6 seconds. Stopping HLS.')
                     except OSError:
                         pass
                     finally:

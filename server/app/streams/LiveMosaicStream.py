@@ -161,6 +161,7 @@ class LiveMosaicStream:
     OUTPUT_CHUNK_BYTES: ClassVar[int] = 188 * 16
     # 合成直後のキーフレームなど、複数の TS チャンクがまとめて届く場合の一時的な待ち行列
     CLIENT_QUEUE_CHUNKS: ClassVar[int] = 128
+    HLS_QUEUE_WAIT_SECONDS: ClassVar[float] = 5.0
     _instances: ClassVar[dict[tuple[MosaicQuality, tuple[str, ...]], LiveMosaicStream]] = {}
 
     def __init__(self, quality: MosaicQuality, channels: list[Channel]) -> None:
@@ -241,6 +242,9 @@ class LiveMosaicStream:
                 yield data
         finally:
             stream._clients[with_audio].discard(client)
+            # HLS の購読解除時には、満杯のキューへの書き込みを待っている合成側も起こす
+            if with_audio and client.full():
+                client.get_nowait()
             stream.stopIfUnused()
 
 
@@ -279,7 +283,17 @@ class LiveMosaicStream:
 
         clients = self._clients[with_audio]
         for client in tuple(clients):
-            # 遅い接続は切り離し、TS の途中だけを捨てたり合成器を待たせたりしない
+            # 内部の HLS 多重化はセグメントの書き出し中に短時間止まりうるため、TS を捨てずに少し待つ
+            if with_audio and client.full():
+                try:
+                    async with asyncio.timeout(self.HLS_QUEUE_WAIT_SECONDS):
+                        await client.put(data)
+                    continue
+                except TimeoutError:
+                    if client not in clients:
+                        continue
+
+            # HTTP の遅い接続や長時間停止した HLS 多重化は切り離し、他の視聴者へ影響させない
             if client.full():
                 output = 'HLS input' if with_audio else 'MPEG-TS'
                 logging.warning(f'[{self._owner_id}] Disconnecting a {output} subscriber: output queue is full.')
@@ -510,10 +524,12 @@ class LiveMosaicStream:
             servers.append(audio_output)
             audio_port = int(audio_output.sockets[0].getsockname()[1])
             # 映像を一度だけエンコードし、tee で無音の公開 MPEG-TS と HLS 用の TS を作る
+            # HLS 出力の書き込みを別スレッドに分離し、内部の読み取り待ちが公開 MPEG-TS を止めないようにする
             options += [
                 '-f', 'tee',
                 '[select=v:f=mpegts:flush_packets=1]pipe:1|'
-                f'[f=mpegts:flush_packets=1:max_interleave_delta=250000]tcp://127.0.0.1:{audio_port}',
+                '[f=mpegts:flush_packets=1:max_interleave_delta=250000:use_fifo=1:fifo_options=queue_size=3072]'
+                f'tcp://127.0.0.1:{audio_port}',
             ]
 
             process = await StartFFmpeg(options, log_stderr=True)
