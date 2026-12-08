@@ -310,3 +310,45 @@ body {
         transition: color 0.2s;
     }
 }
+
+// テーブルモード: スマホを机に置いた状態でも読めるよう、番組名を 200% で最大 2 行まで表示する
+// 選局中に大きく表示しているチャンネル枠は、もともと番組名が大きいため対象から外す
+body.table-mode .chframe:not(#chlist.chosen > .listening) {
+    .program {
+        // 番組名の文字サイズに合わせて帯の高さを自動で決める
+        height: auto;
+
+        .program-title {
+            display: -webkit-box;
+            overflow: hidden;
+            overflow-wrap: anywhere;
+            font-size: 200%;
+            -webkit-box-orient: vertical;
+            -webkit-line-clamp: 2;
+        }
+
+        // 放送時間は通常時と同様に、フォーカスやホバーで展開したときだけ表示する
+        .program-time {
+            display: none;
+            position: static;
+            text-align: right;
+        }
+    }
+
+    &:hover,
+    &:focus,
+    &:focus-within {
+        .program {
+            height: auto;
+
+            // 展開時は番組名を省略せずに全文表示する
+            .program-title {
+                -webkit-line-clamp: unset;
+            }
+
+            .program-time {
+                display: block;
+            }
+        }
+    }
+}

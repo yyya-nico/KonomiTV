@@ -177,7 +177,8 @@ body {
             outline-offset: -3px;
         }
 
-        &#show-info[aria-pressed='true'] {
+        &#show-info[aria-pressed='true'],
+        &#table-mode[aria-pressed='true'] {
             color: var(--accent-color);
         }
     }
@@ -185,6 +186,30 @@ body {
     a {
         padding: 0 6px;
         text-decoration: none;
+    }
+}
+
+// テーブルモード: スマホを机に置いた状態でも読めるよう、番組名を 200% で最大 2 行まで表示する
+// 簡易版には選局中の大きな枠がないため、全てのチャンネル枠が対象になる
+body.table-mode .channel {
+    &__program-title {
+        display: -webkit-box;
+        // 折りたたみ時は 2 行分の高さにし、はみ出した分は「…」で省略する
+        max-height: var(--program-title-height, 2lh);
+        font-size: 200%;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 2;
+    }
+
+    // フォーカスやホバーで展開したときは、番組名を省略せずに全文表示する
+    &:focus .channel__program-title {
+        -webkit-line-clamp: unset;
+    }
+
+    @media (hover: hover) {
+        &:hover .channel__program-title {
+            -webkit-line-clamp: unset;
+        }
     }
 }
 

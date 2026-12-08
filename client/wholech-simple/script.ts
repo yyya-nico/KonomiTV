@@ -6,6 +6,7 @@ import type { ILiveChannelsList } from '@/services/Channels';
 
 import Utils, { dayjs } from '@/utils';
 import { MoveWholechFocus } from '@/utils/WholechFocus';
+import { ApplyWholechTableMode, LoadWholechTableMode } from '@/utils/WholechTableMode';
 
 
 
@@ -13,6 +14,7 @@ const video = document.querySelector<HTMLVideoElement>('#video')!;
 const channels = document.querySelector<HTMLDivElement>('#channels')!;
 const status = document.querySelector<HTMLParagraphElement>('#status')!;
 const showInfoButton = document.querySelector<HTMLButtonElement>('#show-info')!;
+const tableModeButton = document.querySelector<HTMLButtonElement>('#table-mode')!;
 const fullscreenButton = document.querySelector<HTMLButtonElement>('#fullscreen')!;
 const fullscreenIcon = fullscreenButton.querySelector<HTMLElement>('.material-icons')!;
 const UI_HIDE_MS = 3000;
@@ -177,6 +179,20 @@ showInfoButton.addEventListener('click', () => {
     showUI();
 });
 
+// テーブルモードは保存済みの状態で開始し、切り替えるたびに保存する
+function setTableMode(enabled: boolean): void {
+    tableModeButton.setAttribute('aria-pressed', String(enabled));
+    ApplyWholechTableMode(enabled);
+    // 番組名の文字サイズが変わるため、展開時の高さを測り直す
+    resizeProgramTitles();
+}
+setTableMode(LoadWholechTableMode());
+
+tableModeButton.addEventListener('click', () => {
+    setTableMode(tableModeButton.getAttribute('aria-pressed') !== 'true');
+    showUI();
+});
+
 window.addEventListener('pointerdown', showUI);
 window.addEventListener('pointermove', showUI);
 window.addEventListener('resize', resizeProgramTitles);
@@ -282,7 +298,8 @@ window.addEventListener('keydown', (event) => {
     }
 
     // キーを押し続けた場合の連続切り替えは防ぐ
-    const button = key.toLowerCase() === 'd' ? showInfoButton : key.toLowerCase() === 'f' ? fullscreenButton : null;
+    const lowerKey = key.toLowerCase();
+    const button = lowerKey === 'd' ? showInfoButton : lowerKey === 't' ? tableModeButton : lowerKey === 'f' ? fullscreenButton : null;
     if (!button || event.repeat) return;
     event.preventDefault();
     button.focus();
