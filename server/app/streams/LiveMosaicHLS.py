@@ -27,6 +27,8 @@ class LiveMosaicHLS:
     STARTUP_SECONDS: ClassVar[int] = 20
     # 映像プレイリストの更新がこの秒数止まったら、セグメント長 (2秒) の4倍を超えた停止とみなして作り直す
     STALL_SECONDS: ClassVar[int] = 8
+    # Safari などはライブ再生の開始位置を末尾から3セグメント前に取るため、それ以上揃ってからマスターを返す
+    READY_SEGMENTS: ClassVar[int] = 3
     _sessions: ClassVar[dict[str, LiveMosaicHLS]] = {}
     _active: ClassVar[dict[tuple[MosaicQuality, tuple[str, ...]], LiveMosaicHLS]] = {}
 
@@ -112,7 +114,7 @@ class LiveMosaicHLS:
 
     async def masterPlaylist(self) -> str | None:
         """
-        映像と全局の音声プレイリストが生成されてからマスターを返す。
+        映像と全局の音声プレイリストにセグメントが揃ってからマスターを返す。
 
         Args:
             なし
@@ -128,7 +130,8 @@ class LiveMosaicHLS:
             directory = self._directory
             if directory is not None:
                 playlists = [directory / f'index_{name}.m3u8' for name in renditions]
-                if await asyncio.to_thread(lambda: all(path.is_file() for path in playlists)):
+                # 1本目のセグメントだけで返すとプレイヤーが再生開始位置を確保できず、開始直後に止まりやすい
+                if await asyncio.to_thread(self.hasReadySegments, playlists):
                     break
             await asyncio.sleep(0.1)
         else:
@@ -150,6 +153,28 @@ class LiveMosaicHLS:
         ]
         self._last_requested_at = loop.time()
         return '\n'.join(lines) + '\n'
+
+
+    def hasReadySegments(self, playlists: list[Path]) -> bool:
+        """
+        すべてのメディアプレイリストに、再生開始に必要な数のセグメントがあるかを判定する。
+
+        Args:
+            playlists (list[Path]): 映像と全局の音声のメディアプレイリスト
+
+        Returns:
+            bool: すべてのプレイリストに READY_SEGMENTS 本以上のセグメントがあれば True
+        """
+
+        for path in playlists:
+            # FFmpeg は一時名からのリネームで置き換えるため、読み取り中に書きかけの内容を見ることはない
+            try:
+                playlist = path.read_text()
+            except FileNotFoundError:
+                return False
+            if playlist.count('#EXTINF:') < self.READY_SEGMENTS:
+                return False
+        return True
 
 
     async def run(self) -> None:
