@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import AsyncGenerator
 from contextlib import aclosing
 from pathlib import Path
@@ -22,6 +23,10 @@ class LiveMosaicHLS:
     """ 合成済みの H.264 と局別 AAC を、共有のライブ HLS として配信する。 """
 
     IDLE_SECONDS: ClassVar[int] = 25
+    # 最初のセグメントが揃うまでの猶予。masterPlaylist() の待ち時間と揃える
+    STARTUP_SECONDS: ClassVar[int] = 20
+    # 映像プレイリストの更新がこの秒数止まったら、セグメント長 (2秒) の4倍を超えた停止とみなして作り直す
+    STALL_SECONDS: ClassVar[int] = 8
     _sessions: ClassVar[dict[str, LiveMosaicHLS]] = {}
     _active: ClassVar[dict[tuple[MosaicQuality, tuple[str, ...]], LiveMosaicHLS]] = {}
 
@@ -46,6 +51,9 @@ class LiveMosaicHLS:
         # 配信中だけ有効な一時ディレクトリと、最終 HTTP アクセス時刻。run() とリクエスト処理から参照する
         self._directory: Path | None = None
         self._last_requested_at = asyncio.get_running_loop().time()
+        # セグメントの生成が止まったと run() が判定したら True にする。
+        # getOrStart() と readMedia() が参照し、終了処理中のセッションへ新しい視聴者をつながないようにする
+        self._stalled = False
         self._task = asyncio.create_task(self.run())
         self._task.add_done_callback(self.finish)
 
@@ -65,7 +73,8 @@ class LiveMosaicHLS:
 
         key = (quality, tuple(channel.display_channel_id for channel in channels))
         session = cls._active.get(key)
-        if session is None or session._task.done():
+        # 生成が止まって終了処理中のセッションは再利用せず、新しい session_id で作り直す
+        if session is None or session._task.done() or session._stalled:
             session = cls(quality, channels)
             cls._active[key] = session
             cls._sessions[session.session_id] = session
@@ -88,7 +97,9 @@ class LiveMosaicHLS:
         """
 
         session = cls._sessions.get(session_id)
-        if session is None or session.quality != quality or session._task.done() or session._directory is None:
+        # 停止判定済みのセッションも 404 とし、プレイヤーにマスタープレイリストを取り直させる
+        if (session is None or session.quality != quality or session._task.done() or session._stalled or
+            session._directory is None):
             return None
         # FFmpeg は一時名からリネームして公開するが、古いセグメントは読み出し前に消えることがある
         try:
@@ -205,8 +216,16 @@ class LiveMosaicHLS:
             errors = asyncio.create_task(ReadErrors())
             try:
                 loop = asyncio.get_running_loop()
+                started_at = time.time()
                 while not writer.done() and loop.time() - self._last_requested_at < self.IDLE_SECONDS:
                     await asyncio.wait((writer,), timeout=1)
+                    # プレイヤーがプレイリストを取り続ける限りアイドル終了しないため、生成の停止は別に検知する
+                    if await asyncio.to_thread(self.isStalled, started_at):
+                        logging.warning(
+                            f'[Mosaic-HLS-{self.session_id}] No new segment for {self.STALL_SECONDS} seconds. Restarting HLS.'
+                        )
+                        self._stalled = True
+                        break
                 if writer.done():
                     await writer
             finally:
@@ -217,6 +236,29 @@ class LiveMosaicHLS:
                 finally:
                     await StopFFmpeg(process)
                     self._directory = None
+
+
+    def isStalled(self, started_at: float) -> bool:
+        """
+        映像プレイリストの更新が止まっているかを判定する。
+
+        Args:
+            started_at (float): パッケージャーを起動した UNIX 時刻
+
+        Returns:
+            bool: 起動猶予を過ぎても最初のセグメントがない、またはプレイリストの更新が止まっていれば True
+        """
+
+        directory = self._directory
+        if directory is None:
+            return False
+        # FFmpeg は temp_file フラグにより、セグメントを書き終えるたびにプレイリストをリネームで置き換える
+        # そのため更新時刻が、最後にセグメントが完成した時刻とみなせる
+        try:
+            updated_at = (directory / 'index_video.m3u8').stat().st_mtime
+        except FileNotFoundError:
+            return time.time() - started_at > self.STARTUP_SECONDS
+        return time.time() - updated_at > self.STALL_SECONDS
 
 
     def finish(self, task: asyncio.Task[None]) -> None:
