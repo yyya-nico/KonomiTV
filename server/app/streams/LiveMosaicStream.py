@@ -161,7 +161,9 @@ class LiveMosaicStream:
     OUTPUT_CHUNK_BYTES: ClassVar[int] = 188 * 16
     # 合成直後のキーフレームなど、複数の TS チャンクがまとめて届く場合の一時的な待ち行列
     CLIENT_QUEUE_CHUNKS: ClassVar[int] = 128
-    HLS_QUEUE_WAIT_SECONDS: ClassVar[float] = 5.0
+    # 内部の HLS 多重化はセグメントの書き出し中に短時間止まりうるため、待たずに済むよう約4秒分 (3MB) を確保する
+    # 待ち合わせると tee の FIFO を経由して合成器と全タイルの入力まで止まるため、溢れたら切り離して作り直させる
+    HLS_CLIENT_QUEUE_CHUNKS: ClassVar[int] = 1024
     _instances: ClassVar[dict[tuple[MosaicQuality, tuple[str, ...]], LiveMosaicStream]] = {}
 
     def __init__(self, quality: MosaicQuality, channels: list[Channel]) -> None:
@@ -233,7 +235,7 @@ class LiveMosaicStream:
             stream._task = asyncio.create_task(stream.run())
             stream._task.add_done_callback(stream.finish)
 
-        client: MosaicClient = asyncio.Queue(maxsize=cls.CLIENT_QUEUE_CHUNKS)
+        client: MosaicClient = asyncio.Queue(maxsize=cls.HLS_CLIENT_QUEUE_CHUNKS if with_audio else cls.CLIENT_QUEUE_CHUNKS)
         stream._clients[with_audio].add(client)
         if with_audio:
             stream._audio_requested.set()
@@ -242,9 +244,6 @@ class LiveMosaicStream:
                 yield data
         finally:
             stream._clients[with_audio].discard(client)
-            # HLS の購読解除時には、満杯のキューへの書き込みを待っている合成側も起こす
-            if with_audio and client.full():
-                client.get_nowait()
             stream.stopIfUnused()
 
 
@@ -282,18 +281,10 @@ class LiveMosaicStream:
         """
 
         clients = self._clients[with_audio]
-        for client in tuple(clients):
-            # 内部の HLS 多重化はセグメントの書き出し中に短時間止まりうるため、TS を捨てずに少し待つ
-            if with_audio and client.full():
-                try:
-                    async with asyncio.timeout(self.HLS_QUEUE_WAIT_SECONDS):
-                        await client.put(data)
-                    continue
-                except TimeoutError:
-                    if client not in clients:
-                        continue
 
-            # HTTP の遅い接続や長時間停止した HLS 多重化は切り離し、他の視聴者へ影響させない
+        for client in tuple(clients):
+            # HTTP の遅い接続や長時間停止した HLS 多重化は待たずに切り離し、合成器と他の視聴者へ影響させない
+            # 切り離された HLS は LiveMosaicHLS 側で終了し、次のマスタープレイリスト要求で作り直される
             if client.full():
                 output = 'HLS input' if with_audio else 'MPEG-TS'
                 logging.warning(f'[{self._owner_id}] Disconnecting a {output} subscriber: output queue is full.')
