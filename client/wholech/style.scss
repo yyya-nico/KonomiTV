@@ -33,6 +33,15 @@ body {
     vertical-align: middle;
 }
 
+// 表示固定ボタンのピンアイコン (まるごとビューアと同じ形状)
+// Material Icons のフォントにはピンのオフ版がないため、インライン SVG で描画する
+.pin-icon {
+    width: 24px;
+    height: 24px;
+    fill: currentColor;
+    vertical-align: middle;
+}
+
 #wrap {
     height: 100%;
     display: flex;
@@ -310,6 +319,12 @@ body {
 
         &:checked + label {
             color: var(--accent-color);
+        }
+
+        // 表示固定がオンならピン、オフなら斜線入りのピンを表示する
+        &:checked + label .pin-icon--off,
+        &:not(:checked) + label .pin-icon--on {
+            display: none;
         }
 
         &:disabled + label {

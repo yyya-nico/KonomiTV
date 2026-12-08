@@ -181,6 +181,12 @@ body {
         &#table-mode[aria-pressed='true'] {
             color: var(--accent-color);
         }
+
+        // 表示固定がオンならピン、オフなら斜線入りのピンを表示する
+        &#show-info[aria-pressed='true'] .pin-icon--off,
+        &#show-info:not([aria-pressed='true']) .pin-icon--on {
+            display: none;
+        }
     }
 
     a {
@@ -223,4 +229,13 @@ body.table-mode .channel {
     #controls button {
         transition-duration: 0s;
     }
+}
+
+// 表示固定ボタンのピンアイコン (まるごとビューアと同じ形状)
+// Material Icons のフォントにはピンのオフ版がないため、インライン SVG で描画する
+.pin-icon {
+    width: 24px;
+    height: 24px;
+    fill: currentColor;
+    vertical-align: middle;
 }

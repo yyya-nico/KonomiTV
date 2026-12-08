@@ -15,8 +15,11 @@
     </main>
     <div id="controls">
         <a href="/">KonomiTV</a>
-        <button type="button" id="show-info" aria-label="番組情報を常に表示" aria-controls="channels" aria-pressed="true"
-            aria-keyshortcuts="D" title="常に表示(D)"><i class="material-icons" aria-hidden="true">info</i></button>
+        <button type="button" id="show-info" aria-label="表示固定" aria-controls="channels" aria-pressed="true"
+            aria-keyshortcuts="D" title="表示固定(D)">
+            <svg class="pin-icon pin-icon--on" viewBox="0 0 24 24" aria-hidden="true"><path d="M16 9V4h1a1 1 0 1 0 0-2H7a1 1 0 1 0 0 2h1v5l-2.7 2.7A1 1 0 0 0 5 12.4V14a1 1 0 0 0 1 1h5v6l1 1 1-1v-6h5a1 1 0 0 0 1-1v-1.6a1 1 0 0 0-.3-.7z"/></svg>
+            <svg class="pin-icon pin-icon--off" viewBox="0 0 24 24" aria-hidden="true"><path d="M16 9V4h1a1 1 0 1 0 0-2H7a1 1 0 0 0-.6 1.8L10 7.4V4h4v5.8l3.2 3.2h-1.6l2 2H18a1 1 0 0 0 1-1v-1.6a1 1 0 0 0-.3-.7zM7 12.8l1.8-1.8-1.4-1.4-2.1 2.1A1 1 0 0 0 5 12.4V14a1 1 0 0 0 1 1h5v6l1 1 1-1v-6h1.6l-2-2H7zM2.3 3.7l18 18 1.4-1.4-18-18z"/></svg>
+        </button>
         <button type="button" id="table-mode" aria-label="番組名を大きく表示" aria-pressed="false"
             aria-keyshortcuts="T" title="番組名を大きく表示(T)"><i class="material-icons" aria-hidden="true">text_increase</i></button>
         <button type="button" id="fullscreen" aria-label="全画面表示" aria-pressed="false"
