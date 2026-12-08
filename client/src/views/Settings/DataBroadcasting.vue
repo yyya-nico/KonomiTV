@@ -82,12 +82,10 @@ import { mapStores } from 'pinia';
 import { defineComponent } from 'vue';
 
 import Message from '@/message';
+import useServerSettingsStore from '@/stores/ServerSettingsStore';
 import useSettingsStore from '@/stores/SettingsStore';
-import Utils from '@/utils';
+import Utils, { DATA_BROADCASTING_PREFECTURE_UNSET, DATA_BROADCASTING_PREFECTURES, DataBroadcastingUtils } from '@/utils';
 import SettingsBase from '@/views/Settings/Base.vue';
-
-// データ放送の NVRAM のうち、郵便番号/都道府県設定の保存に使う LocalStorage キーのプレフィックス
-const NVRAM_LOCAL_STORAGE_PREFIX = 'KonomiTV-BMLBrowser_nvram_prefix=receiverinfo%2F';
 
 export default defineComponent({
     name: 'Settings-DataBroadcasting',
@@ -115,64 +113,12 @@ export default defineComponent({
             },
 
             // データ放送向け都道府県設定
-            data_broadcasting_prefecture: '255-0b0' as string,
-            data_broadcasting_prefectures: [
-                {title: '未設定', value: '255-0b0'},
-                {title: '西北海道', value: '2-0b000101101011'},
-                {title: '東北海道', value: '1-0b000101101011'},
-                {title: '青森県', value: '3-0b010001100111'},
-                {title: '岩手県', value: '4-0b010111010100'},
-                {title: '宮城県', value: '5-0b011101011000'},
-                {title: '秋田県', value: '6-0b101011000110'},
-                {title: '山形県', value: '7-0b111001001100'},
-                {title: '福島県', value: '8-0b000110101110'},
-                {title: '茨城県', value: '9-0b110001101001'},
-                {title: '栃木県', value: '10-0b111000111000'},
-                {title: '群馬県', value: '11-0b100110001011'},
-                {title: '埼玉県', value: '12-0b011001001011'},
-                {title: '千葉県', value: '13-0b000111000111'},
-                {title: '東京都 (島部を除く)', value: '14-0b101010101100'},
-                {title: '東京都島部 (伊豆・小笠原諸島)', value: '49-0b101010101100'},
-                {title: '神奈川県', value: '15-0b010101101100'},
-                {title: '新潟県', value: '16-0b010011001110'},
-                {title: '富山県', value: '17-0b010100111001'},
-                {title: '石川県', value: '18-0b011010100110'},
-                {title: '福井県', value: '19-0b100100101101'},
-                {title: '山梨県', value: '20-0b110101001010'},
-                {title: '長野県', value: '21-0b100111010010'},
-                {title: '岐阜県', value: '22-0b101001100101'},
-                {title: '静岡県', value: '23-0b101001011010'},
-                {title: '愛知県', value: '24-0b100101100110'},
-                {title: '三重県', value: '25-0b001011011100'},
-                {title: '滋賀県', value: '26-0b110011100100'},
-                {title: '京都府', value: '27-0b010110011010'},
-                {title: '大阪府', value: '28-0b110010110010'},
-                {title: '兵庫県', value: '29-0b011001110100'},
-                {title: '奈良県', value: '30-0b101010010011'},
-                {title: '和歌山県', value: '31-0b001110010110'},
-                {title: '鳥取県', value: '32-0b110100100011'},
-                {title: '島根県', value: '33-0b001100011011'},
-                {title: '岡山県', value: '34-0b001010110101'},
-                {title: '広島県', value: '35-0b101100110001'},
-                {title: '山口県', value: '36-0b101110011000'},
-                {title: '徳島県', value: '37-0b111001100010'},
-                {title: '香川県', value: '38-0b100110110100'},
-                {title: '愛媛県', value: '39-0b000110011101'},
-                {title: '高知県', value: '40-0b001011100011'},
-                {title: '福岡県', value: '41-0b011000101101'},
-                {title: '佐賀県', value: '42-0b100101011001'},
-                {title: '長崎県', value: '43-0b101000101011'},
-                {title: '熊本県', value: '44-0b100010100111'},
-                {title: '大分県', value: '45-0b110010001101'},
-                {title: '宮崎県', value: '46-0b110100011100'},
-                {title: '鹿児島県 (南西諸島を除く)', value: '47-0b110101000101'},
-                {title: '鹿児島県島部 (南西諸島の鹿児島県域)', value: '50-0b110101000101'},
-                {title: '沖縄県', value: '48-0b001101110010'},
-            ],
+            data_broadcasting_prefecture: DATA_BROADCASTING_PREFECTURE_UNSET as string,
+            data_broadcasting_prefectures: DATA_BROADCASTING_PREFECTURES.map((item) => ({title: item.title, value: item.value})),
         };
     },
     computed: {
-        ...mapStores(useSettingsStore),
+        ...mapStores(useServerSettingsStore, useSettingsStore),
     },
     watch: {
         async data_broadcasting_zip_code(new_value: string) {
@@ -182,60 +128,19 @@ export default defineComponent({
                 return;
             }
             // 郵便番号設定を LocalStorage に保存する
-            if (new_value !== '') {
-                // - を除去してから Base64 エンコードする
-                const zip_code_raw = window.btoa(new_value.replace('-', ''));
-                localStorage.setItem(`${NVRAM_LOCAL_STORAGE_PREFIX}zipcode`, zip_code_raw);
-            } else {
-                // 未設定の場合は LocalStorage から削除する
-                localStorage.removeItem(`${NVRAM_LOCAL_STORAGE_PREFIX}zipcode`);
-            }
+            DataBroadcastingUtils.setZipCode(new_value);
         },
         data_broadcasting_prefecture(new_value: string) {
             // 都道府県設定を LocalStorage に保存する
-            if (new_value !== '255-0b0') {
-                const value = new_value.split('-0b');
-                const prefecture_number = parseInt(value[0]);
-                const prefecture_raw = window.btoa(String.fromCharCode(prefecture_number));
-                localStorage.setItem(`${NVRAM_LOCAL_STORAGE_PREFIX}prefecture`, prefecture_raw);
-                const region_code_number = parseInt(value[1], 2);  // 2進数の文字列を10進数の数値に変換する
-                const region_code_raw = window.btoa(String.fromCharCode(region_code_number >> 8, region_code_number & 0xff));
-                localStorage.setItem(`${NVRAM_LOCAL_STORAGE_PREFIX}regioncode`, region_code_raw);
-            } else {
-                // 未設定の場合は LocalStorage から削除する
-                localStorage.removeItem(`${NVRAM_LOCAL_STORAGE_PREFIX}prefecture`);
-                localStorage.removeItem(`${NVRAM_LOCAL_STORAGE_PREFIX}regioncode`);
-            }
+            DataBroadcastingUtils.setPrefecture(new_value);
         }
     },
-    created() {
-        // 郵便番号設定を LocalStorage から読み込む
-        const zip_code_raw = localStorage.getItem(`${NVRAM_LOCAL_STORAGE_PREFIX}zipcode`);
-        if (zip_code_raw) {
-            try {
-                // 3文字目と4文字目の間に - を挿入する
-                this.data_broadcasting_zip_code = window.atob(zip_code_raw);
-                this.data_broadcasting_zip_code = this.data_broadcasting_zip_code.slice(0, 3) + '-' + this.data_broadcasting_zip_code.slice(3);
-            } catch (error) {
-                // 何もしない
-            }
-        }
-        // 都道府県設定を LocalStorage から読み込む
-        // 現在設定されている都道府県を特定するだけなら regioncode は不要なので、省略している
-        const prefecture_raw = localStorage.getItem(`${NVRAM_LOCAL_STORAGE_PREFIX}prefecture`);
-        if (prefecture_raw) {
-            try {
-                const prefecture = window.atob(prefecture_raw).charCodeAt(0);
-                for (const item of this.data_broadcasting_prefectures) {
-                    if (item.value.startsWith(`${prefecture}-`)) {
-                        this.data_broadcasting_prefecture = item.value;
-                        break;
-                    }
-                }
-            } catch (error) {
-                // 何もしない
-            }
-        }
+    async created() {
+        // config.yaml で郵便番号/都道府県のデフォルト値が設定されていれば、未設定の場合のみこのデバイスに反映する
+        DataBroadcastingUtils.applyServerDefaultsIfNeeded(await this.serverSettingsStore.fetchServerSettingsOnce());
+        // 郵便番号/都道府県設定を LocalStorage から読み込む
+        this.data_broadcasting_zip_code = DataBroadcastingUtils.getZipCode();
+        this.data_broadcasting_prefecture = DataBroadcastingUtils.getPrefecture();
     },
     methods: {
         formatZipCodeOnBlur() {
@@ -244,15 +149,13 @@ export default defineComponent({
                 this.data_broadcasting_zip_code = `${this.data_broadcasting_zip_code.slice(0, 3)}-${this.data_broadcasting_zip_code.slice(3)}`;
             }
         },
-        resetNVRAMSettings() {
-            // KonomiTV-BMLBrowser_nvram_ から始まる LocalStorage の項目をすべて削除する
-            for (const key in localStorage) {
-                if (key.startsWith('KonomiTV-BMLBrowser_nvram_')) {
-                    localStorage.removeItem(key);
-                }
-            }
-            this.data_broadcasting_zip_code = '';
-            this.data_broadcasting_prefecture = '255-0b0';
+        async resetNVRAMSettings() {
+            // データ放送の保存データをすべて削除する
+            DataBroadcastingUtils.resetNVRAM();
+            // config.yaml で郵便番号/都道府県のデフォルト値が設定されていれば、初期状態としてそれを反映する
+            DataBroadcastingUtils.applyServerDefaultsIfNeeded(await this.serverSettingsStore.fetchServerSettingsOnce());
+            this.data_broadcasting_zip_code = DataBroadcastingUtils.getZipCode();
+            this.data_broadcasting_prefecture = DataBroadcastingUtils.getPrefecture();
             Message.success('データ放送の保存データをリセットしました。');
         }
     }

@@ -8,8 +8,9 @@ import router from '@/router';
 import APIClient from '@/services/APIClient';
 import PlayerManager from '@/services/player/PlayerManager';
 import useChannelsStore from '@/stores/ChannelsStore';
+import useServerSettingsStore from '@/stores/ServerSettingsStore';
 import useSettingsStore from '@/stores/SettingsStore';
-import Utils, { PlayerUtils } from '@/utils';
+import Utils, { DataBroadcastingUtils, PlayerUtils } from '@/utils';
 import { ILivePSIArchivedDataDecoder } from '@/workers/LivePSIArchivedDataDecoder';
 import LivePSIArchivedDataDecoderProxy from '@/workers/LivePSIArchivedDataDecoderProxy';
 
@@ -91,6 +92,12 @@ class LiveDataBroadcastingManager implements PlayerManager {
 
         const is_data_broadcasting_enabled = useSettingsStore().settings.tv_show_data_broadcasting;
         console.log(`[LiveDataBroadcastingManager] BMLBrowser: ${is_data_broadcasting_enabled ? 'enabled' : 'disabled'}`);
+
+        // config.yaml で郵便番号/都道府県のデフォルト値が設定されていれば、未設定の場合のみこのデバイスの NVRAM に反映する
+        // BML ブラウザは NVRAM から郵便番号/都道府県を読み込むため、BML ブラウザや DOM 要素を初期化する前に反映しておく
+        if (is_data_broadcasting_enabled === true) {
+            DataBroadcastingUtils.applyServerDefaultsIfNeeded(await useServerSettingsStore().fetchServerSettingsOnce());
+        }
 
         // リモコンのボタンを初期化
         this.initRemoconButtons();

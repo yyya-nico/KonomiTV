@@ -34,6 +34,22 @@ from app.constants import (
 from app.utils.TSInformation import TerrestrialRegion
 
 
+# データ放送の NVRAM に書き込む都道府県 (ARIB TR-B14 / TR-B15 の都道府県番号に対応する地域区分) の Literal 型
+# 北海道は東西に分割され、東京都と鹿児島県は島部が別の都道府県番号になっている
+# クライアント側の client/src/utils/DataBroadcastingUtils.ts の DATA_BROADCASTING_PREFECTURES と一致させる必要がある
+DataBroadcastingPrefecture = Literal[
+    '西北海道', '東北海道',
+    '青森県', '岩手県', '宮城県', '秋田県', '山形県', '福島県',
+    '茨城県', '栃木県', '群馬県', '埼玉県', '千葉県', '東京都', '東京都島部', '神奈川県',
+    '新潟県', '富山県', '石川県', '福井県', '山梨県', '長野県',
+    '岐阜県', '静岡県', '愛知県', '三重県',
+    '滋賀県', '京都府', '大阪府', '兵庫県', '奈良県', '和歌山県',
+    '鳥取県', '島根県', '岡山県', '広島県', '山口県',
+    '徳島県', '香川県', '愛媛県', '高知県',
+    '福岡県', '佐賀県', '長崎県', '熊本県', '大分県', '宮崎県', '鹿児島県', '鹿児島県島部', '沖縄県',
+]
+
+
 # クライアント設定を表す Pydantic モデル (クライアント設定同期用 API で利用)
 # デバイス間で同期するとかえって面倒なことになりそうな設定は除外されている
 # 詳細は client/src/services/Settings.ts と client/src/stores/SettingsStore.ts を参照
@@ -345,7 +361,35 @@ class _ServerSettingsServer(BaseModel):
 class _ServerSettingsTV(BaseModel):
     preferred_terrestrial_region: TerrestrialRegion | None = None
     max_alive_time: PositiveInt = 10
+    data_broadcasting_default_zip_code: str | None = None
+    data_broadcasting_default_prefecture: DataBroadcastingPrefecture | None = None
     debug_mode_ts_path: FilePath | None = None
+
+    @field_validator('data_broadcasting_default_zip_code', mode='before')
+    def validate_data_broadcasting_default_zip_code(cls, zip_code: Any) -> str | None:
+        """
+        データ放送向けのデフォルト郵便番号を検証し、ハイフン付きの 123-4567 形式に正規化する
+        YAML 上で引用符なしに 1234567 と記述された場合は int として読み込まれるため、文字列に変換してから検証する
+
+        Args:
+            zip_code (Any): config.yaml に記述された郵便番号
+
+        Returns:
+            str | None: 123-4567 形式に正規化した郵便番号 (未設定の場合は None)
+        """
+        # 未設定 (null または空文字) の場合は None として扱う
+        if zip_code is None or str(zip_code).strip() == '':
+            return None
+        zip_code_str = str(zip_code).strip()
+        # 日本の郵便番号 (7桁、3桁目の後のハイフンは任意) 以外は受け付けない
+        if re.fullmatch(r'[0-9]{3}-?[0-9]{4}', zip_code_str) is None:
+            raise ValueError(
+                f'データ放送向けのデフォルト郵便番号 ({zip_code_str}) の形式が不正です。\n'
+                '123-4567 または 1234567 の形式で指定してください。'
+            )
+        # クライアントの設定画面での表示形式に合わせ、ハイフン付きに統一する
+        zip_code_digits = zip_code_str.replace('-', '')
+        return f'{zip_code_digits[:3]}-{zip_code_digits[3:]}'
 
 class _ServerSettingsVideo(BaseModel):
     recorded_folders: list[DirectoryPath] = []

@@ -193,6 +193,34 @@
                     v-model="server_settings.tv.max_alive_time">
                 </v-slider>
             </div>
+            <div class="settings__item">
+                <div class="settings__item-heading">データ放送で利用する郵便番号のデフォルト値</div>
+                <div class="settings__item-label">
+                    データ放送の地域情報（ニュース・天気予報など）の表示に利用される郵便番号の初期値を設定します。デフォルトは未設定です。<br>
+                </div>
+                <div class="settings__item-label mt-1">
+                    郵便番号はデバイス（ブラウザ）ごとに保存されます。この設定は、まだ郵便番号が設定されていないデバイスでの初期値として利用されます。すでに郵便番号を設定済みのデバイスには影響しません。<br>
+                </div>
+                <v-text-field class="settings__item-form" color="primary" variant="outlined" hide-details
+                    placeholder="例: 123-4567"
+                    :density="is_form_dense ? 'compact' : 'default'"
+                    v-model="server_settings.tv.data_broadcasting_default_zip_code">
+                </v-text-field>
+            </div>
+            <div class="settings__item">
+                <div class="settings__item-heading">データ放送で利用する都道府県のデフォルト値</div>
+                <div class="settings__item-label">
+                    データ放送の地域情報（ニュース・天気予報など）の表示に利用される都道府県の初期値を設定します。デフォルトは未設定です。<br>
+                </div>
+                <div class="settings__item-label mt-1">
+                    都道府県はデバイス（ブラウザ）ごとに保存されます。この設定は、まだ都道府県が設定されていないデバイスでの初期値として利用されます。すでに都道府県を設定済みのデバイスには影響しません。<br>
+                </div>
+                <v-select class="settings__item-form" color="primary" variant="outlined" hide-details
+                    :density="is_form_dense ? 'compact' : 'default'"
+                    :items="data_broadcasting_default_prefecture_options"
+                    v-model="server_settings.tv.data_broadcasting_default_prefecture">
+                </v-select>
+            </div>
             <div class="settings__content-heading mt-6">
                 <Icon icon="fluent:movies-and-tv-20-filled" width="22px" />
                 <span class="ml-2">ビデオのオンデマンドストリーミング</span>
@@ -422,7 +450,7 @@ import Maintenance from '@/services/Maintenance';
 import Settings, { IServerSettings, IServerSettingsDefault } from '@/services/Settings';
 import Version from '@/services/Version';
 import useUserStore from '@/stores/UserStore';
-import Utils from '@/utils';
+import Utils, { DATA_BROADCASTING_PREFECTURES } from '@/utils';
 import SettingsBase from '@/views/Settings/Base.vue';
 
 // フォームを小さくするかどうか
@@ -486,6 +514,10 @@ const preferred_terrestrial_region_options = [
     { title: '沖縄県', value: '沖縄県' },
 ];
 
+// データ放送で利用する都道府県のデフォルト値の選択肢
+// config.yaml には都道府県名 (未設定の場合は null) を保存する
+const data_broadcasting_default_prefecture_options = DATA_BROADCASTING_PREFECTURES.map((item) => ({title: item.title, value: item.name}));
+
 // ユーザー情報を取得し、もし管理者権限であれば無効化を解除
 const is_disabled = ref(true);
 const user_store = useUserStore();
@@ -512,6 +544,11 @@ async function updateServerSettings() {
     }
     if (server_settings.value.server.custom_https_private_key === '') {
         server_settings.value.server.custom_https_private_key = null;
+    }
+
+    // data_broadcasting_default_zip_code が空文字列の場合は null に変換
+    if (server_settings.value.tv.data_broadcasting_default_zip_code === '') {
+        server_settings.value.tv.data_broadcasting_default_zip_code = null;
     }
 
     // サーバー設定を更新

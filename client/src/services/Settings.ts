@@ -1,4 +1,6 @@
 
+import type { DataBroadcastingPrefecture } from '@/utils/DataBroadcastingUtils';
+
 import APIClient from '@/services/APIClient';
 import { getSyncableClientSettings, ITimeTableGenreColors, TimeTableSizeOption } from '@/stores/SettingsStore';
 
@@ -127,6 +129,8 @@ export interface IServerSettings {
     tv: {
         preferred_terrestrial_region: string | null;
         max_alive_time: number;
+        data_broadcasting_default_zip_code: string | null;
+        data_broadcasting_default_prefecture: DataBroadcastingPrefecture | null;
         debug_mode_ts_path: string | null;
     };
     video: {
@@ -158,6 +162,8 @@ export const IServerSettingsDefault: IServerSettings = {
     tv: {
         preferred_terrestrial_region: null,
         max_alive_time: 10,
+        data_broadcasting_default_zip_code: null,
+        data_broadcasting_default_prefecture: null,
         debug_mode_ts_path: null,
     },
     video: {
