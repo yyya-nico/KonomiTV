@@ -164,6 +164,10 @@ class LiveMosaicStream:
     # 内部の HLS 多重化はセグメントの書き出し中に短時間止まりうるため、待たずに済むよう約4秒分 (3MB) を確保する
     # 待ち合わせると tee の FIFO を経由して合成器と全タイルの入力まで止まるため、溢れたら切り離して作り直させる
     HLS_CLIENT_QUEUE_CHUNKS: ClassVar[int] = 1024
+    # HLS 用 TS の映像 PID。tee の HLS 出力で mpegts_start_pid を固定し、映像を最初にマップしているため必ずこの値になる
+    HLS_VIDEO_PID: ClassVar[int] = 0x100
+    # 途中参加した HLS 購読がキーフレームを待つ上限。GOP は1秒なので通常は数十チャンクで見つかる
+    HLS_KEYFRAME_WAIT_CHUNKS: ClassVar[int] = 1024
     _instances: ClassVar[dict[tuple[MosaicQuality, tuple[str, ...]], LiveMosaicStream]] = {}
 
     def __init__(self, quality: MosaicQuality, channels: list[Channel]) -> None:
@@ -197,6 +201,11 @@ class LiveMosaicStream:
 
         # 映像のみの公開 TS と HLS 用の音声付き TS で出力先を分け、合成タスクは購読全体で共有する
         self._clients: dict[bool, set[MosaicClient]] = {False: set(), True: set()}
+        # キーフレームの到着を待っている HLS 購読と、待ち始めてから見送ったチャンク数。
+        # subscribe() で登録し、publish() が PAT/PMT とキーフレームの位置から配り始めた時点で取り除く
+        self._hls_waiting_clients: dict[MosaicClient, int] = {}
+        # 直前に配った HLS 用チャンク。キーフレーム直前の PAT/PMT がチャンク境界をまたいでも先頭から渡せるように保持する
+        self._last_hls_chunk = b''
         # HLS 購読があるときだけ、各局の受信タスクが TS を音声デコーダーへ分岐する
         self._audio_requested = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
@@ -238,12 +247,16 @@ class LiveMosaicStream:
         client: MosaicClient = asyncio.Queue(maxsize=cls.HLS_CLIENT_QUEUE_CHUNKS if with_audio else cls.CLIENT_QUEUE_CHUNKS)
         stream._clients[with_audio].add(client)
         if with_audio:
+            # 稼働中の合成 TS に途中参加すると GOP の途中から届き、パッケージャーが SPS/PPS を得られないことがある
+            # そのため HLS 購読には、次のキーフレームの直前にある PAT/PMT から配り始める
+            stream._hls_waiting_clients[client] = 0
             stream._audio_requested.set()
         try:
             while (data := await client.get()) is not None:
                 yield data
         finally:
             stream._clients[with_audio].discard(client)
+            stream._hls_waiting_clients.pop(client, None)
             stream.stopIfUnused()
 
 
@@ -282,7 +295,32 @@ class LiveMosaicStream:
 
         clients = self._clients[with_audio]
 
+        # キーフレームを待っている HLS 購読があれば、このチャンクから配り始められるかを調べる
+        start_data: bytes | None = None
+        if with_audio:
+            if self._hls_waiting_clients:
+                buffer = self._last_hls_chunk + data
+                start_offset = self.findHLSStartOffset(buffer)
+                if start_offset is not None:
+                    start_data = buffer[start_offset:]
+            self._last_hls_chunk = data
+
         for client in tuple(clients):
+            # 途中参加の HLS 購読は、キーフレームの位置が見つかるまでチャンクを渡さない
+            if client in self._hls_waiting_clients:
+                if start_data is not None:
+                    data_to_send = start_data
+                elif self._hls_waiting_clients[client] >= self.HLS_KEYFRAME_WAIT_CHUNKS:
+                    # キーフレームを判別できない TS でも配信が始まらないままにならないよう、上限を過ぎたらそのまま流す
+                    logging.warning(f'[{self._owner_id}] HLS keyframe was not found. Starting HLS input without alignment.')
+                    data_to_send = data
+                else:
+                    self._hls_waiting_clients[client] += 1
+                    continue
+                del self._hls_waiting_clients[client]
+            else:
+                data_to_send = data
+
             # HTTP の遅い接続や長時間停止した HLS 多重化は待たずに切り離し、合成器と他の視聴者へ影響させない
             # 切り離された HLS は LiveMosaicHLS 側で終了し、次のマスタープレイリスト要求で作り直される
             if client.full():
@@ -292,12 +330,48 @@ class LiveMosaicStream:
                 client.put_nowait(None)
                 clients.discard(client)
             else:
-                client.put_nowait(data)
+                client.put_nowait(data_to_send)
         self.stopIfUnused()
         # readexactly() はパイプに大量の出力があると中断せずに連続で返る。
         # HTTP 送信や HLS 多重化がキューを消費する機会を確保してから、次のチャンクを配る。
         if clients:
             await asyncio.sleep(0)
+
+
+    @classmethod
+    def findHLSStartOffset(cls, data: bytes) -> int | None:
+        """
+        HLS 用 TS の中から、映像キーフレームとその直前の PAT の位置を探す。
+
+        Args:
+            data (bytes): 188 バイト境界から始まる MPEG-TS
+
+        Returns:
+            int | None: 配り始めるバイト位置。キーフレームがなければ None
+        """
+
+        packet_size = 188
+        for keyframe_offset in range(0, len(data) - packet_size + 1, packet_size):
+            packet = data[keyframe_offset:keyframe_offset + packet_size]
+            # 同期バイトがずれている場合は、位置を合わせられないため探索しない
+            if packet[0] != 0x47:
+                return None
+            pid = ((packet[1] & 0x1F) << 8) | packet[2]
+            payload_unit_start = packet[1] & 0x40
+            has_adaptation_field = packet[3] & 0x20
+            # FFmpeg の mpegts マルチプレクサーは、キーフレームの PES 先頭に random_access_indicator を立てる
+            if not (
+                pid == cls.HLS_VIDEO_PID and payload_unit_start and has_adaptation_field and
+                packet[4] > 0 and packet[5] & 0x40
+            ):
+                continue
+
+            # キーフレームの前には PAT/PMT が強制的に出力されるため、直前の PAT から渡してプログラム構成をすぐ伝える
+            for pat_offset in range(keyframe_offset, -1, -packet_size):
+                if data[pat_offset + 1] & 0x1F == 0 and data[pat_offset + 2] == 0:
+                    return pat_offset
+            return keyframe_offset
+        return None
 
 
     @classmethod
@@ -519,7 +593,7 @@ class LiveMosaicStream:
             options += [
                 '-f', 'tee',
                 '[select=v:f=mpegts:flush_packets=1]pipe:1|'
-                '[f=mpegts:flush_packets=1:max_interleave_delta=250000:use_fifo=1:fifo_options=queue_size=3072]'
+                '[f=mpegts:mpegts_start_pid=0x100:flush_packets=1:max_interleave_delta=250000:use_fifo=1:fifo_options=queue_size=3072]'
                 f'tcp://127.0.0.1:{audio_port}',
             ]
 
