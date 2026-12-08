@@ -200,7 +200,7 @@ channels.addEventListener('click', (event) => {
 
 fullscreenButton.addEventListener('click', async () => {
     try {
-        // 番組情報と操作ボタンも含めて全画面にする。端末の向きは変更しない
+        // 番組情報と操作ボタンも含めて全画面にする。端末の向きは fullscreenchange で横向きに固定する
         if (document.fullscreenElement === null) {
             await document.documentElement.requestFullscreen();
         } else {
@@ -213,6 +213,13 @@ fullscreenButton.addEventListener('click', async () => {
 
 document.addEventListener('fullscreenchange', () => {
     const isFullscreen = document.fullscreenElement !== null;
+    // 全画面表示中は他の全チャンネル視聴ページと同様に画面の向きを横に固定し、終了時に固定を解除する
+    // Screen Orientation API 非対応の環境や、固定が許可されない環境 (デスクトップなど) ではエラーを無視する
+    if (isFullscreen) {
+        screen.orientation?.lock('landscape').catch(() => {});
+    } else {
+        screen.orientation?.unlock();
+    }
     fullscreenIcon.textContent = isFullscreen ? 'fullscreen_exit' : 'fullscreen';
     fullscreenButton.title = isFullscreen ? '全画面表示を終了(F)' : '全画面表示(F)';
     fullscreenButton.setAttribute('aria-pressed', String(isFullscreen));
