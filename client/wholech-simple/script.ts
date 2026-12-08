@@ -6,7 +6,12 @@ import type { ILiveChannelsList } from '@/services/Channels';
 
 import Utils, { dayjs } from '@/utils';
 import { MoveWholechFocus } from '@/utils/WholechFocus';
-import { ApplyWholechTableMode, LoadWholechTableMode } from '@/utils/WholechTableMode';
+import {
+    ApplyWholechTableMode,
+    LoadWholechKeepDisplay,
+    LoadWholechTableMode,
+    SaveWholechKeepDisplay,
+} from '@/utils/WholechSettings';
 
 
 
@@ -177,8 +182,11 @@ function startPlayback(): void {
 showInfoButton.addEventListener('click', () => {
     const keepShowing = showInfoButton.getAttribute('aria-pressed') !== 'true';
     showInfoButton.setAttribute('aria-pressed', String(keepShowing));
+    SaveWholechKeepDisplay(keepShowing);
     showUI();
 });
+// 表示固定は保存済みの状態で開始する
+showInfoButton.setAttribute('aria-pressed', String(LoadWholechKeepDisplay()));
 
 // テーブルモードは保存済みの状態で開始し、切り替えるたびに保存する
 function setTableMode(enabled: boolean): void {

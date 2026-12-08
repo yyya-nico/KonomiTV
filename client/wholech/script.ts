@@ -7,7 +7,15 @@ import type { ILiveChannel, ILiveChannelsList } from '@/services/Channels';
 import Utils from '@/utils';
 import { MoveWholechFocus } from '@/utils/WholechFocus';
 import { StartWholechPlayback, SwitchWholechStream } from '@/utils/WholechPlayback';
-import { ApplyWholechTableMode, LoadWholechTableMode } from '@/utils/WholechTableMode';
+import {
+    ApplyWholechTableMode,
+    LoadWholechKeepDisplay,
+    LoadWholechTableMode,
+    LoadWholechTunedChannel,
+    ResumeWholechPlaybackOnGesture,
+    SaveWholechKeepDisplay,
+    SaveWholechTunedChannel,
+} from '@/utils/WholechSettings';
 
 
 // 組み込みプレイヤーと同様に、再生開始前に確保する再生バッファ (秒単位)
@@ -57,8 +65,13 @@ class UIController {
         window.addEventListener('pointermove', showAndHide);
         window.addEventListener('scroll', showAndHide);
         this.keepDisplaySw.addEventListener('change', showAndHide);
+
+        // 表示固定は保存済みの状態で開始し、切り替えるたびに保存する
+        this.keepDisplaySw.checked = LoadWholechKeepDisplay();
+        this.wrap.classList.toggle('keep-display', this.keepDisplaySw.checked);
         this.keepDisplaySw.addEventListener('change', () => {
             this.wrap.classList.toggle('keep-display', this.keepDisplaySw.checked);
+            SaveWholechKeepDisplay(this.keepDisplaySw.checked);
         });
 
         // テーブルモードは保存済みの状態で開始し、切り替えるたびに保存する
@@ -294,6 +307,8 @@ class Tuner {
 
         this.chList.classList.toggle('chosen', isSingleUnmute);
         this.highQualitySw.disabled = !isSingleUnmute;
+        // 1チャンネルだけを選局している場合のみ保存し、全ch再生や選局解除では次回は未選局で開始する
+        SaveWholechTunedChannel(isSingleUnmute ? this.chFrames[unmutePos].ch.id : null);
         if (isSingleUnmute) {
             this.chFrames.filter(frame => frame.focusable).forEach(frame => {
                 frame.focusable = false;
@@ -607,8 +622,19 @@ class App {
         this.uiController.setOnVolumeClick(() => this.tuner.tune('toggle-all'));
         this.uiController.setOnTuning((ch) => this.tuner.tune(ch));
         this.uiController.setOnHighQualityToggle(() => this.applyHighQualityMode());
+        this.restoreTunedChannel();
         this.uiController.init();
         this.startPeriodicUpdate();
+    }
+
+    restoreTunedChannel(): void {
+        // 前回選局していたチャンネルが表示対象に残っている場合だけ、そのチャンネルを選局した状態で開始する
+        const channelId = LoadWholechTunedChannel();
+        const frame = this.chFrames.find(frame => frame.ch.id === channelId);
+        if (frame === undefined) return;
+        this.tuner.tune(frame);
+        // 自動再生制限で音声付きの再生が止められた場合は、最初の操作で再生を始める
+        ResumeWholechPlaybackOnGesture(() => this.chFrames.filter(frame => frame.video.muted === false).map(frame => frame.video));
     }
 
     createChannelFrames(): void {
