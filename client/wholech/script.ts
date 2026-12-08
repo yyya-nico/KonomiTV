@@ -7,6 +7,7 @@ import type { ILiveChannel, ILiveChannelsList } from '@/services/Channels';
 import Utils from '@/utils';
 import { MoveWholechFocus } from '@/utils/WholechFocus';
 import { StartWholechPlayback, SwitchWholechStream } from '@/utils/WholechPlayback';
+import { ApplyWholechTableMode, LoadWholechTableMode } from '@/utils/WholechTableMode';
 
 
 // 組み込みプレイヤーと同様に、再生開始前に確保する再生バッファ (秒単位)
@@ -20,6 +21,7 @@ class UIController {
     control: HTMLElement;
     volumeBtn: HTMLButtonElement;
     keepDisplaySw: HTMLInputElement;
+    tableModeSw: HTMLInputElement;
     fullscreenBtn: HTMLButtonElement;
     highQualitySw: HTMLInputElement;
     hideTimer: ReturnType<typeof setTimeout> | null;
@@ -28,12 +30,13 @@ class UIController {
     onTuning: (ch: number | 'up' | 'down') => void;
     onHighQualityToggle: () => void;
 
-    constructor(wrap: HTMLElement, chList: HTMLElement, control: HTMLElement, volumeBtn: HTMLButtonElement, keepDisplaySw: HTMLInputElement, fullscreenBtn: HTMLButtonElement, highQualitySw: HTMLInputElement) {
+    constructor(wrap: HTMLElement, chList: HTMLElement, control: HTMLElement, volumeBtn: HTMLButtonElement, keepDisplaySw: HTMLInputElement, tableModeSw: HTMLInputElement, fullscreenBtn: HTMLButtonElement, highQualitySw: HTMLInputElement) {
         this.wrap = wrap;
         this.chList = chList;
         this.control = control;
         this.volumeBtn = volumeBtn;
         this.keepDisplaySw = keepDisplaySw;
+        this.tableModeSw = tableModeSw;
         this.fullscreenBtn = fullscreenBtn;
         this.highQualitySw = highQualitySw;
         this.hideTimer = null;
@@ -58,6 +61,11 @@ class UIController {
             this.wrap.classList.toggle('keep-display', this.keepDisplaySw.checked);
         });
 
+        // テーブルモードは保存済みの状態で開始し、切り替えるたびに保存する
+        this.tableModeSw.checked = LoadWholechTableMode();
+        ApplyWholechTableMode(this.tableModeSw.checked);
+        this.tableModeSw.addEventListener('change', () => ApplyWholechTableMode(this.tableModeSw.checked));
+
         window.addEventListener('keydown', (e: KeyboardEvent) => this.handleKeydown(e, showAndHide));
 
         this.volumeBtn.addEventListener('click', () => this.onVolumeClick());
@@ -80,6 +88,11 @@ class UIController {
             case 'd':
                 this.keepDisplaySw.click();
                 this.keepDisplaySw.focus();
+                break;
+            case 'T':
+            case 't':
+                this.tableModeSw.click();
+                this.tableModeSw.focus();
                 break;
             case 'F':
             case 'f':
@@ -537,6 +550,7 @@ class App {
     control: HTMLElement;
     volumeBtn: HTMLButtonElement;
     keepDisplaySw: HTMLInputElement;
+    tableModeSw: HTMLInputElement;
     fullscreenBtn: HTMLButtonElement;
     highQualitySw: HTMLInputElement;
     uiController: UIController;
@@ -551,10 +565,11 @@ class App {
         this.control = document.getElementById('control')!;
         this.volumeBtn = document.getElementById('volumebutton') as HTMLButtonElement;
         this.keepDisplaySw = document.getElementById('keepshowsw') as HTMLInputElement;
+        this.tableModeSw = document.getElementById('table-mode-sw') as HTMLInputElement;
         this.fullscreenBtn = document.getElementById('fsbutton') as HTMLButtonElement;
         this.highQualitySw = document.getElementById('high-quality-sw') as HTMLInputElement;
 
-        this.uiController = new UIController(this.wrap, this.chList, this.control, this.volumeBtn, this.keepDisplaySw, this.fullscreenBtn, this.highQualitySw);
+        this.uiController = new UIController(this.wrap, this.chList, this.control, this.volumeBtn, this.keepDisplaySw, this.tableModeSw, this.fullscreenBtn, this.highQualitySw);
         this.channelManager = new ChannelManager();
         this.chFrames = [];
         this.tuner = new Tuner(this.chFrames, this.chList, this.volumeBtn, this.highQualitySw);

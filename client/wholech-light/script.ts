@@ -7,6 +7,7 @@ import type { ILiveChannel, ILiveChannelsList } from '@/services/Channels';
 import Utils, { PlayerUtils } from '@/utils';
 import { MoveWholechFocus } from '@/utils/WholechFocus';
 import { StartWholechPlayback, SwitchWholechStream } from '@/utils/WholechPlayback';
+import { ApplyWholechTableMode, LoadWholechTableMode } from '@/utils/WholechTableMode';
 
 
 // 組み込みプレイヤーと同様の仕組みとして、再生開始前に確保する再生バッファ (秒単位)
@@ -21,6 +22,7 @@ class UIController {
     control: HTMLElement;
     tileSplitBtn: HTMLButtonElement;
     keepDisplaySw: HTMLInputElement;
+    tableModeSw: HTMLInputElement;
     fullscreenBtn: HTMLButtonElement;
     highQualitySw: HTMLInputElement;
     hideTimer: ReturnType<typeof setTimeout> | null;
@@ -29,12 +31,13 @@ class UIController {
     onTileSplitClick: () => void;
     onHighQualityToggle: () => void;
 
-    constructor(wrap: HTMLElement, chList: HTMLElement, control: HTMLElement,  tileSplitBtn: HTMLButtonElement, keepDisplaySw: HTMLInputElement, fullscreenBtn: HTMLButtonElement, highQualitySw: HTMLInputElement) {
+    constructor(wrap: HTMLElement, chList: HTMLElement, control: HTMLElement,  tileSplitBtn: HTMLButtonElement, keepDisplaySw: HTMLInputElement, tableModeSw: HTMLInputElement, fullscreenBtn: HTMLButtonElement, highQualitySw: HTMLInputElement) {
         this.wrap = wrap;
         this.chList = chList;
         this.control = control;
         this.tileSplitBtn = tileSplitBtn;
         this.keepDisplaySw = keepDisplaySw;
+        this.tableModeSw = tableModeSw;
         this.fullscreenBtn = fullscreenBtn;
         this.highQualitySw = highQualitySw;
         this.hideTimer = null;
@@ -56,6 +59,11 @@ class UIController {
         window.addEventListener('scroll', showAndHide);
         this.keepDisplaySw.addEventListener('change', showAndHide);
 
+        // テーブルモードは保存済みの状態で開始し、切り替えるたびに保存する
+        this.tableModeSw.checked = LoadWholechTableMode();
+        ApplyWholechTableMode(this.tableModeSw.checked);
+        this.tableModeSw.addEventListener('change', () => ApplyWholechTableMode(this.tableModeSw.checked));
+
         window.addEventListener('keydown', (e: KeyboardEvent) => this.handleKeydown(e, showAndHide));
 
         this.tileSplitBtn.addEventListener('click', () => this.onTileSplitClick());
@@ -73,6 +81,11 @@ class UIController {
             case 'd':
                 this.keepDisplaySw.click();
                 this.keepDisplaySw.focus();
+                break;
+            case 'T':
+            case 't':
+                this.tableModeSw.click();
+                this.tableModeSw.focus();
                 break;
             case 'F':
             case 'f':
@@ -521,6 +534,7 @@ class App {
     control: HTMLElement;
     tileSplitBtn: HTMLButtonElement;
     keepDisplaySw: HTMLInputElement;
+    tableModeSw: HTMLInputElement;
     fullscreenBtn: HTMLButtonElement;
     highQualitySw: HTMLInputElement;
     uiController: UIController;
@@ -536,10 +550,11 @@ class App {
         this.control = document.getElementById('control')!;
         this.tileSplitBtn = document.getElementById('tile-split-view') as HTMLButtonElement;
         this.keepDisplaySw = document.getElementById('keepshowsw') as HTMLInputElement;
+        this.tableModeSw = document.getElementById('table-mode-sw') as HTMLInputElement;
         this.fullscreenBtn = document.getElementById('fsbutton') as HTMLButtonElement;
         this.highQualitySw = document.getElementById('high-quality-sw') as HTMLInputElement;
 
-        this.uiController = new UIController(this.wrap, this.chList, this.control, this.tileSplitBtn, this.keepDisplaySw, this.fullscreenBtn, this.highQualitySw);
+        this.uiController = new UIController(this.wrap, this.chList, this.control, this.tileSplitBtn, this.keepDisplaySw, this.tableModeSw, this.fullscreenBtn, this.highQualitySw);
         this.channelManager = new ChannelManager();
         this.chFrames = [];
         this.tuner = new Tuner(this.chList, this.chFrames, this.highQualitySw);
