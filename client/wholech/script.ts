@@ -308,15 +308,22 @@ class Tuner {
     updateVolumeButton(): void {
         const audible = this.chFrames.some(chFrame => !chFrame.video.muted);
         const allAudible = this.chFrames.every(chFrame => !chFrame.video.muted);
+        // ボタン内のラベルを消さないよう、innerHTML ごと置き換えずにアイコンとラベルの文字だけを書き換える
+        // ラベルにはツールチップと同じく、ボタンを押したときに起きる操作を表示する
+        const icon = this.volumeBtn.querySelector<HTMLElement>('.material-icons')!;
+        const label = this.volumeBtn.querySelector<HTMLElement>('.btn-label')!;
         if (audible) {
-            this.volumeBtn.innerHTML = '<i class="material-icons">volume_up</i>';
+            icon.textContent = 'volume_up';
             if (allAudible) {
+                label.textContent = 'ミュート';
                 this.volumeBtn.title = 'ミュートする(V)';
             } else {
+                label.textContent = '全ch聴く';
                 this.volumeBtn.title = '全ch聴く(V)';
             }
         } else {
-            this.volumeBtn.innerHTML = '<i class="material-icons">volume_off</i>';
+            icon.textContent = 'volume_off';
+            label.textContent = '全ch聴く';
             this.volumeBtn.title = '全ch聴く(V)';
         }
     }
@@ -531,13 +538,18 @@ class FullscreenController {
     }
 
     handleFullscreenChange(): void {
+        // ボタン内のラベルを消さないよう、innerHTML ごと置き換えずにアイコンとラベルの文字だけを書き換える
+        const icon = this.fullscreenBtn.querySelector<HTMLElement>('.material-icons')!;
+        const label = this.fullscreenBtn.querySelector<HTMLElement>('.btn-label')!;
         if (document.fullscreenElement) {
             screen.orientation?.lock('landscape').catch(() => {});
-            this.fullscreenBtn.innerHTML = '<i class="material-icons">fullscreen_exit</i>';
+            icon.textContent = 'fullscreen_exit';
+            label.textContent = '全画面終了';
             this.fullscreenBtn.title = '全画面表示を終了(F)';
         } else {
             screen.orientation?.unlock();
-            this.fullscreenBtn.innerHTML = '<i class="material-icons">fullscreen</i>';
+            icon.textContent = 'fullscreen';
+            label.textContent = '全画面';
             this.fullscreenBtn.title = '全画面表示(F)';
         }
     }

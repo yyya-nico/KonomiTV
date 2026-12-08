@@ -515,13 +515,18 @@ class FullscreenController {
     }
 
     handleFullscreenChange(): void {
+        // ボタン内のラベルを消さないよう、innerHTML ごと置き換えずにアイコンとラベルの文字だけを書き換える
+        const icon = this.fullscreenBtn.querySelector<HTMLElement>('.material-icons')!;
+        const label = this.fullscreenBtn.querySelector<HTMLElement>('.btn-label')!;
         if (document.fullscreenElement) {
             screen.orientation?.lock('landscape').catch(() => {});
-            this.fullscreenBtn.innerHTML = '<i class="material-icons">fullscreen_exit</i>';
+            icon.textContent = 'fullscreen_exit';
+            label.textContent = '全画面終了';
             this.fullscreenBtn.title = '全画面表示を終了(F)';
         } else {
             screen.orientation?.unlock();
-            this.fullscreenBtn.innerHTML = '<i class="material-icons">fullscreen</i>';
+            icon.textContent = 'fullscreen';
+            label.textContent = '全画面';
             this.fullscreenBtn.title = '全画面表示(F)';
         }
     }

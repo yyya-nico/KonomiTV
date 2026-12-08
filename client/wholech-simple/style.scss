@@ -150,13 +150,17 @@ body {
         opacity: 0;
     }
 
+    // アイコンだけではボタンの役割が分かりづらいため、Windows のエクスプローラーのようにアイコンの下へ小さくラベルを添える
     a,
     button {
-        display: grid;
-        place-items: center;
-        min-width: 40px;
-        height: 40px;
-        padding: 0;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 3px;
+        min-width: 52px;
+        height: 52px;
+        padding: 0 4px;
         overflow: hidden;
         border: none;
         color: inherit;
@@ -192,6 +196,12 @@ body {
     a {
         padding: 0 6px;
         text-decoration: none;
+    }
+
+    .btn-label {
+        font-size: 11px;
+        line-height: 1;
+        white-space: nowrap;
     }
 }
 

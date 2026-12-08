@@ -249,6 +249,9 @@ body {
     position: fixed;
     right: 0;
     bottom: 0;
+    // inline-block 間の空白で横幅が増え、スマホ縦向きで折り返さないよう flex で詰めて並べる
+    display: flex;
+    align-items: center;
     transition:
         opacity 0.3s,
         visibility 0.3s;
@@ -270,7 +273,41 @@ body {
 
     > a {
         text-decoration: none;
-        line-height: 40px;
+        line-height: 52px;
+    }
+
+    // アイコンだけではボタンの役割が分かりづらいため、Windows のエクスプローラーのようにアイコンの下へ小さくラベルを添える
+    // 各チャンネル枠の再読み込みボタンも .btn を使っているため、ラベル付きの縦並びレイアウトは操作部の中だけに適用する
+    .btn {
+        min-width: 52px;
+        height: 52px;
+        padding: 0 4px;
+
+        // スマホ縦向きでも全てのボタンが 1 行に収まるよう、ボタン幅を詰める
+        @include smartphone-vertical {
+            min-width: 44px;
+            padding: 0 3px;
+        }
+    }
+
+    button.btn,
+    .togglesw label {
+        display: inline-flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 3px;
+        line-height: 1;
+    }
+
+    .btn-label {
+        font-size: 11px;
+        line-height: 1;
+        white-space: nowrap;
+
+        @include smartphone-vertical {
+            font-size: 10px;
+        }
     }
 }
 

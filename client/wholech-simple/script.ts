@@ -17,6 +17,7 @@ const showInfoButton = document.querySelector<HTMLButtonElement>('#show-info')!;
 const tableModeButton = document.querySelector<HTMLButtonElement>('#table-mode')!;
 const fullscreenButton = document.querySelector<HTMLButtonElement>('#fullscreen')!;
 const fullscreenIcon = fullscreenButton.querySelector<HTMLElement>('.material-icons')!;
+const fullscreenLabel = fullscreenButton.querySelector<HTMLElement>('.btn-label')!;
 const UI_HIDE_MS = 3000;
 
 // ページを離れたときに、合成配信の HTTP 接続と番組情報の取得を終了する
@@ -237,6 +238,7 @@ document.addEventListener('fullscreenchange', () => {
         screen.orientation?.unlock();
     }
     fullscreenIcon.textContent = isFullscreen ? 'fullscreen_exit' : 'fullscreen';
+    fullscreenLabel.textContent = isFullscreen ? '全画面終了' : '全画面';
     fullscreenButton.title = isFullscreen ? '全画面表示を終了(F)' : '全画面表示(F)';
     fullscreenButton.setAttribute('aria-pressed', String(isFullscreen));
 });
